@@ -595,7 +595,7 @@ CONTROLS = [
     (".github/workflows/nightly.yml", "github.event_name != 'pull_request' && needs.changed.outputs.changed == 'true' }}", "github.event_name != 'pull_request' && needs.changed.outputs.changed != '' }}",
      "test_lanes", "test_busy_comes_before_ask_so_that_a_night_that_waits_has_no_changed_output_and_opens_no_issue"),
     # The night's shards stop at 120 minutes, and one took 146.
-    (".github/workflows/nightly.yml", " --max-shards 10 --shard-limit 350 --out", " --max-shards 10 --out",
+    (".github/workflows/nightly.yml", " --max-shards 16 --shard-limit 350 --out", " --max-shards 16 --out",
      "test_lanes", "test_the_night_looks_for_a_pull_request_first_and_takes_at_most_eight_slots"),
     # No graph is read as "nothing is heavy", and nobody is told.
     (CI + "bazel_select.py", '    if done.returncode != 0 or "digraph" not in done.stdout:', "    if False:",

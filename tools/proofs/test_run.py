@@ -72,6 +72,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(all(w["reach"] == w["everything"] for w in pj["workspaces"]))
         self.assertTrue(pj["antt"])
         self.assertEqual(pj["workspaces"][0]["builds"], ["//compiler:verdicts"])
+        self.assertEqual(pj["workspaces"][0].get("crates"), run.reach.UNTESTED_CRATES)
 
 
 class Driver(unittest.TestCase):
@@ -95,6 +96,16 @@ class Driver(unittest.TestCase):
         driver.bazel = self.fake(7, "", "ERROR: no registry\n")
         with self.assertRaises(RuntimeError):
             driver.query("e", "/", [])
+
+
+class Crates(unittest.TestCase):
+    def test_a_crate_that_no_test_names_is_built_not_tested_so_that_its_build_is_its_result(self):
+        self.assertEqual(driver.selected_and_builds({"//t:a_test", "//l:crate"}, {"//l:crate", "//l:other"}, ["//compiler:verdicts"]),
+                         (["//t:a_test"], ["//compiler:verdicts", "//l:crate"]))
+
+    def test_rattle_has_a_query_for_its_crates_and_a_stack_workspace_none(self):
+        self.assertEqual(run.reach.crates_query("rattle"), run.reach.UNTESTED_CRATES)
+        self.assertIsNone(run.reach.crates_query("stack/http"))
 
 
 if __name__ == "__main__":

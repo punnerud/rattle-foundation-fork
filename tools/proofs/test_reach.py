@@ -1,6 +1,7 @@
 # Copyright 2026 Open Rattle contributors
 # SPDX-License-Identifier: Apache-2.0
 """Tests of reach.py with made-up trees: python3 -m unittest discover -s tools/proofs"""
+import re
 import unittest
 import reach
 
@@ -51,6 +52,16 @@ class Selection(unittest.TestCase):
         self.assertIn(reach.UNTESTED_CRATES, reach.ALL_RATTLE)
         query, _ = reach.selection_queries(plan("rattle/library/std/src/lib.rt"), "rattle")
         self.assertTrue(query.endswith(" union (rdeps(//..., set(//library/std:*)))"), query)
+
+    def test_a_test_that_reads_only_a_part_of_a_crate_does_not_prove_it(self):
+        for rule, proves in [("_theorem_test", True), ("_verdict_test", True), ("_run_test", True), ("_crate_test", True), ("sh_test", True),
+                             ("_errors_test", False), ("_imports_test", False), ("interpreter_test", False), ("_stack_test", False)]:
+            self.assertEqual(bool(re.search(reach._PROVING_RULES, rule + " rule")), proves, rule)
+        self.assertIn(reach._PROVING, reach.UNTESTED_CRATES)
+
+    def test_a_label_of_the_exceptions_is_taken_out_of_the_query_and_an_empty_list_changes_nothing(self):
+        self.assertEqual(reach.without_left_out("q", {"//a:b": "why", "//c:d": "why"}), "q except set(//a:b //c:d)")
+        self.assertEqual(reach.without_left_out("q", {}), "q")
 
     def test_nothing_reached_is_none_not_everything(self):
         p = plan("stack/server/src/lib.rs")

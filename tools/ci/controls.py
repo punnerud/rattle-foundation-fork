@@ -1538,6 +1538,14 @@ CONTROLS = [
     (CI + "bazel_select.py", "    timings = {**timings, \"targets\": {**small, **timings.get(\"targets\", {})}}\n", "",
      "test_bazel_select", ("test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
                            "test_a_reached_loopback_test_runs_and_proves_its_program")),
+    ("tools/proofs/reach.py", '" ".join(left_out)) if left_out else query', '" ".join(left_out)) if False else query',
+     "test_reach.Selection", "test_a_label_of_the_exceptions_is_taken_out_of_the_query_and_an_empty_list_changes_nothing"),
+    ("tools/proofs/reach.py", '|_crate_test|sh_test) rule$"', '|_crate_test|sh_test|_errors_test) rule$"',
+     "test_reach.Selection", "test_a_test_that_reads_only_a_part_of_a_crate_does_not_prove_it"),
+    ("tools/proofs/driver.py", "    return sorted(reach - crates), list(extra) + sorted(reach & crates)", "    return sorted(reach), list(extra)",
+     "test_run.Crates", "test_a_crate_that_no_test_names_is_built_not_tested_so_that_its_build_is_its_result"),
+    ("tools/proofs/run.py", '"crates": reach.crates_query(w), ', "",
+     "test_run.Plan", "test_all_selects_everything"),
 ]
 
 COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]

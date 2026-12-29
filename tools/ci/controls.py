@@ -211,6 +211,15 @@ CONTROLS = [
     # The night runs the controls of a list of crates, not of every crate.
     (".github/workflows/nightly.yml", '        run: python3 -B stack/controls.py --shard "$PART/$PARTS"\n', '        run: python3 -B stack/controls.py --shard "$PART/$PARTS" log\n',
      "test_stack_scope", "test_the_night_runs_every_planted_bug_of_stack"),
+    # --- a full run drops what does not fit its shards: the caps of ci.yml and of the night, and the red shard that says so
+    (".github/workflows/ci.yml", "--budget 2700 --max-shards 26", "--budget 2700 --max-shards 18",
+     "test_bazel_select.FullRun", "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night"),
+    (".github/workflows/nightly.yml", "--budget 5400 --max-shards 16 ", "--budget 5400 --max-shards 10 ",
+     "test_bazel_select.FullRun", "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night"),
+    (CI + "bazel_select.py", "    return status or lost\n", "    return status\n",
+     "test_bazel_select.FullRun", "test_a_target_left_out_of_a_full_run_makes_the_first_proof_shard_red_after_it_has_run"),
+    (CI + "bazel_select.py", '"all": bool(everything),', '"all": False,',
+     "test_bazel_select.FullRun", "test_select_all_says_that_it_is_a_full_run_and_the_summary_says_that_nothing_takes_the_rest"),
     # The report of the night does not wait for the planted bugs.
     (".github/workflows/nightly.yml", "proofs, stack-plan, stack-controls, lean]", "proofs, lean]",
      "test_stack_scope", "test_a_red_part_makes_the_night_red"),
@@ -363,7 +372,8 @@ CONTROLS = [
     (CI + "bazel_select.py", "    if own is not None:\n        return float(own)\n", "",
      "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard",
                           "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
-                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
+                           "test_a_reached_loopback_test_runs_and_proves_its_program",
+                          "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night")),
     (CI + "bazel_select.py", '            rc = runner([bazel, "build", *BUILD_FLAGS, *common], cwd=cwd)\n', "            rc = 0\n",
      "test_bazel_select", ("test_proof_targets_without_a_test_are_decided_by_a_build", "test_that_build_can_fail_the_shard")),
     (CI + "bazel_select.py", 'if rc == NO_TESTS and kind == "proofs" and', "if rc == NO_TESTS and",
@@ -523,7 +533,7 @@ CONTROLS = [
     # A kind of target that the change does not reach makes the job vanish, and ci-ok never knows.
     (CI + "bazel_select.py", "    n = max(1, len(group))", "    n = len(group)",
      "test_bazel_select", ("test_the_matrix_has_at_least_one_entry_per_kind", "test_a_change_that_reaches_only_proofs_or_only_tests_still_gives_both_jobs_an_answer")),
-    (CI + "bazel_select.py", "that is the answer, not a skipped job)\")\n        return 0", "that is the answer, not a skipped job)\")\n        return 1",
+    (CI + "bazel_select.py", "that is the answer, not a skipped job)\")\n        return lost", "that is the answer, not a skipped job)\")\n        return 1",
      "test_bazel_select", ("test_an_empty_shard_says_so_and_succeeds_without_calling_bazel", "test_a_change_that_reaches_only_proofs_or_only_tests_still_gives_both_jobs_an_answer")),
     (WF, '    if: ${{ !cancelled() && needs.rattle-stamp.result == \'success\' && needs.rattle-select.result == \'success\' && contains(fromJSON(\'["success", "skipped"]\'), needs.rattle-compiler.result) }}\n    runs-on: ubuntu-latest\n    timeout-minutes: ${{ matrix.limit }}\n    permissions:\n      contents: read\n      actions: read\n    strategy:\n      fail-fast: false\n      matrix: ${{ fromJSON(needs.rattle-select.outputs.proofs) }}', '    if: ${{ !cancelled() && needs.rattle-stamp.result == \'success\' && needs.rattle-select.outputs.proofs != \'\' && needs.rattle-select.result == \'success\' && contains(fromJSON(\'["success", "skipped"]\'), needs.rattle-compiler.result) }}\n    runs-on: ubuntu-latest\n    timeout-minutes: ${{ matrix.limit }}\n    permissions:\n      contents: read\n      actions: read\n    strategy:\n      fail-fast: false\n      matrix: ${{ fromJSON(needs.rattle-select.outputs.proofs) }}',
      "test_workflow_rules", "test_neither_rattle_job_waits_for_the_other_kind_to_have_targets"),
@@ -559,7 +569,8 @@ CONTROLS = [
     (CI + "bazel_select.py", '"heavy": True, "limit": max(HEAVY_LIMIT_MINUTES, shard_limit)}', '"heavy": True, "limit": shard_limit}',
      "test_bazel_select", "test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first"),
     (CI + "bazel_select.py", "        items = [i for i in selection[kind] if i not in heavy]", "        items = list(selection[kind])",
-     "test_bazel_select", "test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first"),
+     "test_bazel_select", ("test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first",
+                           "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night")),
     # A shard at its limit does not say which targets are done.
     (CI + "bazel_select.py", "    if limit_minutes:\n        timer = threading.Timer(", "    if False:\n        timer = threading.Timer(",
      "test_bazel_select", ("test_a_shard_that_reaches_80_percent_of_its_limit_writes_the_warning_to_the_summary",

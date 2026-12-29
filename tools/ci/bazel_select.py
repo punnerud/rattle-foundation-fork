@@ -317,7 +317,7 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
                 proofs += [(ws, l) for l in labels]
         except RuntimeError as e:
             errors.append(str(e))
-    return {"tests": tests, "proofs": proofs, "untested": untested, "heavy": heavy, "notes": notes, "errors": errors, "reason": reason or "",
+    return {"tests": tests, "proofs": proofs, "untested": untested, "heavy": heavy, "notes": notes, "errors": errors, "reason": reason or "", "all": bool(everything),
             "workspaces": {w: sorted(plan.packages[w]) for w in plan.workspaces}, "full": dict(plan.full)}
 
 
@@ -334,7 +334,8 @@ def split(selection, timings=None, budget=SHARD_SECONDS, cap=None, shard_limit=S
     small = {l.lstrip("/"): CRATE_SECONDS for l in selection.get("untested", [])}
     timings = {**timings, "targets": {**small, **timings.get("targets", {})}}
     out = {"tests": [], "proofs": [], "not_run": [], "notes": selection["notes"], "errors": selection["errors"],
-           "reason": selection["reason"], "full": selection["full"], "shard_limit": shard_limit}
+           "reason": selection["reason"], "full": selection["full"], "shard_limit": shard_limit,
+           "all": selection.get("all", False)}
     heavy = set(selection.get("heavy", []))
     for kind in ("tests", "proofs"):
         items = [i for i in selection[kind] if i not in heavy]
@@ -371,7 +372,10 @@ def render(shards_file):
     for ws, why in sorted(shards_file.get("full", {}).items()):
         out += [f"- `{ws}`: all of it, because {why}"]
     if n:
-        out += ["", f"**NOT RUN here: {len(n)} target(s)** did not fit the shards of one pull request. The nightly run takes them.", "",
+        later = ("This is a full run, so nothing takes them later: proofs shard 1 ends red. Raise --max-shards."
+                 if shards_file.get("all") else "The nightly run takes them.")
+        where = "this run" if shards_file.get("all") else "one pull request"
+        out += ["", f"**NOT RUN here: {len(n)} target(s)** did not fit the shards of {where}. {later}", "",
                 "<details><summary>the targets that were left out</summary>", "", *[f"- `{x}`" for x in n[:200]]]
         out += ([f"- and {len(n) - 200} more"] if len(n) > 200 else []) + ["", "</details>"]
     for s in heavy:
@@ -439,9 +443,15 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
     below `floor` GB after a package, `bazel clean` gives the outputs back before the next one (the next package builds
     what it needs again). The result is the first failing status, and every package runs either way."""
     group = shards_file[kind]
+    # A full run (by hand or by night) is the last to ask for what did not fit: red, after this shard has run what it holds.
+    lost = 0
+    if kind == "proofs" and index == 1 and shards_file.get("all") and shards_file.get("not_run"):
+        lost = 1
+        print(f"NOT RUN: {len(shards_file['not_run'])} target(s) of this full run did not fit the shards, and nothing takes them later: "
+              + ", ".join(shards_file["not_run"][:20]))
     if not group:
         print(f"no {kind} target is reached by this change: nothing to run (that is the answer, not a skipped job)")
-        return 0
+        return lost
     if not 1 <= index <= len(group):
         print(f"shard {index} of {len(group)} does not exist: the matrix and the shards file disagree")
         return 1
@@ -492,7 +502,7 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
             runner([bazel, "clean"], cwd=cwd)
     if timer:
         timer.cancel()
-    return status
+    return status or lost
 
 
 def main(argv):

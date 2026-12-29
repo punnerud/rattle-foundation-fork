@@ -472,7 +472,7 @@ jobs:
           # is the tip of the base branch when the pull request was opened, and main has moved since. A run that was
           # started by hand has no base: it checks everything.
           if [ "$EVENT" = pull_request ]; then range=(--base "$(git rev-parse HEAD^1)" --head HEAD); else range=(--all); fi
-          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 16 \
+          python3 -B "$TOOLS/tools/ci/bazel_select.py" select --root . "${range[@]}" --budget 2700 --max-shards 26 \
             --out "$RUNNER_TEMP/shards" \
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

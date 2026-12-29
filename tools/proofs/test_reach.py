@@ -59,6 +59,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(bool(re.search(reach._PROVING_RULES, rule + " rule")), proves, rule)
         self.assertIn(reach._PROVING, reach.UNTESTED_CRATES)
 
+    def test_a_select_behind_an_alias_counts_for_nothing_either(self):
+        kinds = re.search(r'kind\("([^"]*)", rdeps\(//\.\.\., kind\("\^config_setting rule\$"', reach._NOT_THE_WHOLE_PROOF).group(1)
+        for rule in ("_library", "_binary", "alias"):
+            self.assertTrue(re.search(kinds, rule + " rule"), rule)
+        self.assertIn(reach._NOT_THE_WHOLE_PROOF, reach.UNTESTED_CRATES)
+
     def test_a_label_of_the_exceptions_is_taken_out_of_the_query_and_an_empty_list_changes_nothing(self):
         self.assertEqual(reach.without_left_out("q", {"//a:b": "why", "//c:d": "why"}), "q except set(//a:b //c:d)")
         self.assertEqual(reach.without_left_out("q", {}), "q")

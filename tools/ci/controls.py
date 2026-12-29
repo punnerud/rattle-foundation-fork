@@ -1546,6 +1546,8 @@ CONTROLS = [
      "test_run.Crates", "test_a_crate_that_no_test_names_is_built_not_tested_so_that_its_build_is_its_result"),
     ("tools/proofs/run.py", '"crates": reach.crates_query(w), ', "",
      "test_run.Plan", "test_all_selects_everything"),
+    ("tools/proofs/reach.py", '"^(_library|_binary|alias) rule$", rdeps', '"^_(library|binary) rule$", rdeps',
+     "test_reach.Selection", "test_a_select_behind_an_alias_counts_for_nothing_either"),
 ]
 
 COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]

@@ -156,7 +156,8 @@ _PROVING_RULES = "^(_theorem_test|_verdict_test|_run_test|_crate_test|sh_test) r
 # `select` chooses there: a query follows every branch, and a build only one.
 _NOT_THE_WHOLE_PROOF = ('attr("proved", "0", kind(rule, //...))'
                         ' union kind("^(_hosted_binary|_imports|_shims|_dev) rule$", //...)'
-                        ' union kind("^_(library|binary) rule$", rdeps(//..., kind("^config_setting rule$", //...), 1))')
+                        # an alias too: a crate that names it takes what it chooses, and the clause reaches all that is above it
+                        ' union kind("^(_library|_binary|alias) rule$", rdeps(//..., kind("^config_setting rule$", //...), 1))')
 _PROVING = '(kind("%s", %s) except rdeps(//..., %s))' % (_PROVING_RULES, _TESTS, _NOT_THE_WHOLE_PROOF)
 UNTESTED_CRATES = without_left_out(('let built = attr("proves_on_build", "1", attr("proved", "1", kind("^_(library|binary) rule$", //...))) in '
                                     '$built except %s except deps(%s)' % (_MANUAL, _PROVING)), LEFT_OUT)

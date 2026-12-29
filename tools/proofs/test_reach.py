@@ -59,9 +59,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(bool(re.search(reach._PROVING_RULES, rule + " rule")), proves, rule)
         self.assertIn(reach._PROVING, reach.UNTESTED_CRATES)
 
-    def test_a_select_behind_an_alias_counts_for_nothing_either(self):
+    def test_a_select_in_any_rule_counts_for_nothing(self):
         kinds = re.search(r'kind\("([^"]*)", rdeps\(//\.\.\., kind\("\^config_setting rule\$"', reach._NOT_THE_WHOLE_PROOF).group(1)
-        for rule in ("_library", "_binary", "alias"):
+        for rule in ("_library", "_binary", "alias", "sh_test", "filegroup", "genrule"):
             self.assertTrue(re.search(kinds, rule + " rule"), rule)
         self.assertIn(reach._NOT_THE_WHOLE_PROOF, reach.UNTESTED_CRATES)
 

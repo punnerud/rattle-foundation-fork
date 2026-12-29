@@ -32,6 +32,7 @@ def fake_graph(expr, cwd, bazel="bazel"):
 
 
 VERDICTS = set()     # what `kind("_verdict_test rule", ...)` answers
+CRATES = {}          # {package: the proved crates in it}, what `reach.UNTESTED_CRATES` answers for
 
 
 def fake_query(expr, cwd, bazel="bazel"):
@@ -39,8 +40,10 @@ def fake_query(expr, cwd, bazel="bazel"):
         return set(VERDICTS), []
     if expr.startswith("tests(//compiler:proved)"):
         return set(PROVED), []
-    every = {l for ls in TESTS.values() for l in ls}
-    if "rdeps" not in expr:
+    if expr == B.reach.UNTESTED_CRATES:
+        return {l for ls in CRATES.values() for l in ls}, []
+    every = {l for ls in (*TESTS.values(), *CRATES.values()) for l in ls}
+    if expr == B.reach.ALL_RATTLE or "set(//" not in expr:
         return every, []
     named = {p for p in TESTS if f"//{p}:*" in expr}
     todo = list(named)
@@ -49,7 +52,7 @@ def fake_query(expr, cwd, bazel="bazel"):
             if u not in named:
                 named.add(u)
                 todo.append(u)
-    return {l for p in named for l in TESTS[p]}, []
+    return {l for p in named for l in (*TESTS[p], *CRATES.get(p, []))}, []
 
 
 def repo(changed):
@@ -82,6 +85,14 @@ class Selection(unittest.TestCase):
     def test_a_change_to_a_leaf_reaches_only_its_own_tests(self):
         sel = selection(["rattle/tests/x/t.rt"])
         self.assertEqual(sorted(l for _, l in sel["tests"]), ["//tests/x:one_test", "//tests/x:two_test"])
+
+    def test_a_proved_crate_that_no_test_names_is_built_with_the_proofs(self):
+        with mock.patch.dict(CRATES, {"library/core": ["//library/core:alone"]}):
+            sel = selection(["rattle/library/core/a.rt"])
+        self.assertIn(("rattle", "//library/core:alone"), sel["proofs"])
+        self.assertNotIn(("rattle", "//library/core:alone"), sel["tests"])
+        planned = sum(s["seconds"] for s in B.split(sel, timings={"defaults": {"proofs": 1000}})["proofs"])
+        self.assertEqual(planned, B.CRATE_SECONDS)
 
     def test_the_members_of_the_proved_set_are_proofs_not_tests(self):
         sel = selection(["rattle/compiler/c.rt"])

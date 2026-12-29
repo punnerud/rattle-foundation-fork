@@ -355,7 +355,8 @@ CONTROLS = [
      "test_workflow_rules", "test_every_cache_entry_is_restored_from_the_path_it_is_saved_from"),
     # bazel test is used for a workspace that holds no test.
     (CI + "bazel_select.py", "    if own is not None:\n        return float(own)\n", "",
-     "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard")),
+     "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard",
+                          "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs")),
     (CI + "bazel_select.py", '["test", *TEST_FLAGS] if s["ws"] == "rattle" else', '["test", *TEST_FLAGS] if True else',
      "test_bazel_select", "test_a_workspace_without_tests_is_built_not_tested"),
     # A timed label that names no target (a renamed slow test) is a weight that balances nothing and hides the rename.
@@ -697,7 +698,8 @@ CONTROLS = [
                            "test_the_time_of_a_target_itself_wins_over_its_package",
                            "test_the_slowest_tests_never_meet_in_one_shard")),
     # The proofs of the compiler are run as plain tests.
-    (CI + "bazel_select.py", "                tests += [(ws, l) for l in labels if l not in proved]", "                tests += [(ws, l) for l in labels]",
+    (CI + "bazel_select.py", "                tests += [(ws, l) for l in labels if l not in proved and l not in crates]",
+     "                tests += [(ws, l) for l in labels if l not in crates]",
      "test_bazel_select", ("test_the_members_of_the_proved_set_are_proofs_not_tests", "test_a_change_to_a_build_input_selects_everything",
                            "test_a_full_run_selects_everything_and_says_why")),
     # Bazel's failure is not the shard's failure.
@@ -719,7 +721,8 @@ CONTROLS = [
                            "test_a_package_that_does_not_load_is_an_error_not_an_empty_answer", "test_a_change_to_a_build_input_selects_everything",
                            "test_a_change_that_no_proof_reads_selects_nothing_and_says_so",
                            "test_a_new_folder_with_no_build_file_reaches_nothing_and_says_so",
-                           "test_the_target_of_a_link_and_a_deleted_build_file_are_still_reached")),
+                           "test_the_target_of_a_link_and_a_deleted_build_file_are_still_reached",
+                           "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs")),
     # --- lanes.py: one issue per lane
     (CI + "lanes.py", '        if i["title"] == title:', '        if title in i["title"]:',
      "test_lanes", "test_an_issue_with_another_title_is_not_ours"),
@@ -1508,6 +1511,14 @@ CONTROLS = [
      'test_compiler_identity', ('test_a_compiler_that_tells_another_version_or_commit_builds_again',)),
     (".github/workflows/rattle-macos-ci.yml", "    needs: [cross, facade]\n", "    needs: cross\n",
      "test_rattle_macos_package", "test_the_parts_of_the_tests_build_neither_the_facade_nor_antt"),
+    # --- a proved crate that no test names is proved by no run
+    ("tools/proofs/reach.py", "ALL_RATTLE = '%s union (%s)' % (_TESTS, UNTESTED_CRATES)", "ALL_RATTLE = _TESTS",
+     "test_reach.Selection", "test_a_proved_crate_that_no_test_names_is_selected"),
+    (CI + "bazel_select.py", "                proofs += [(ws, l) for l in mine + sorted((labels & crates) - set(mine))]\n",
+     "                proofs += [(ws, l) for l in mine]\n",
+     "test_bazel_select", "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs"),
+    (CI + "bazel_select.py", "    timings = {**timings, \"targets\": {**small, **timings.get(\"targets\", {})}}\n", "",
+     "test_bazel_select", "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs"),
 ]
 
 COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
@@ -1543,7 +1554,8 @@ def run(control):
                 shutil.copy2(src, dst)
         (base / "docs" / "project").mkdir(parents=True, exist_ok=True)
         apply(base, rel, old, new)
-        where = next((base / d for d in (".github/scripts", "tools/packages") if (base / d / f"{module}.py").is_file()), base / "tools" / "ci")
+        named = module.split()[0].split(".")[0]  # `test_x.Class` runs that class of test_x.py alone
+        where = next((base / d for d in (".github/scripts", "tools/packages", "tools/proofs") if (base / d / f"{named}.py").is_file()), base / "tools" / "ci")
         if rel.startswith("stack/cargo-rattle/"):
             where = base / "stack" / "cargo-rattle" / "tests"
         out = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *module.split()], cwd=where,

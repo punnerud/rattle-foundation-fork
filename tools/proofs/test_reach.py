@@ -46,6 +46,12 @@ class Selection(unittest.TestCase):
         q, _ = reach.selection_queries(p, "rattle")
         self.assertTrue(q.startswith("tests(rdeps(//..., set(//library/std:*"))
 
+    def test_a_proved_crate_that_no_test_names_is_selected(self):
+        # //compiler:proved and `tests(//...)` name no library: without this part a crate that no test uses is never proved.
+        self.assertIn(reach.UNTESTED_CRATES, reach.ALL_RATTLE)
+        query, _ = reach.selection_queries(plan("rattle/library/std/src/lib.rt"), "rattle")
+        self.assertTrue(query.endswith(" union (rdeps(//..., set(//library/std:*)))"), query)
+
     def test_nothing_reached_is_none_not_everything(self):
         p = plan("stack/server/src/lib.rs")
         self.assertFalse(p.selects_anything())

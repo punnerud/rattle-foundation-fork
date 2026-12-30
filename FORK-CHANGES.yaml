@@ -1156,6 +1156,9 @@ files:
   - {"path": "rattle/tests/library/operators/BUILD.bazel", "change": "edited", "why": "a test of rarer methods (#881)"}
   - {"path": "rattle/library/third_party/rust/std/src/lang/rust/collections/binary_heap.rt", "change": "edited", "why": "`try_reserve_exact` and `shrink_to` (#881)"}
   - {"path": "rattle/library/std/proofs/Collections/Linked/Answers.antt", "change": "edited", "why": "#881 the answer for `LinkedList::push_back_mut`"}
+  - {"path": "rattle/library/std/src/collections/linked_list/extracting.rt", "change": "edited", "why": "What `LinkedList::extract_if` yields and leaves on drop (#17)"}
+  - {"path": "rattle/library/std/proofs/Invariants/Linked.antt", "change": "edited", "why": "Carry the skipped elements through `ExtractIf::next` (#17)"}
+  - {"path": "rattle/library/std/tests/collections/elements/src/lib.rt", "change": "edited", "why": "Include callers of `LinkedList::extract_if` (#17)"}
   - {"path": "rattle/compiler/resolve/src/headers/extern_function.rt", "change": "edited", "why": "Export a `#[kernel]` function for the host under `KERNEL_PREFIX` and its name, so that safe code can't replace a function of the C library (#297)"}
   - {"path": "rattle/compiler/backend/abi/ffi/foreign/src/lib.rt", "change": "edited", "why": "Add `KERNEL_PREFIX`, which the host's symbol of a `#[kernel]` function has; `emit_ptx` takes it off (#297)"}
   - {"path": "rattle/docs/THREAT_MODEL_DETAILS.md", "change": "edited", "why": "A row in \"What is trusted\" for what a GPU kernel trusts"}

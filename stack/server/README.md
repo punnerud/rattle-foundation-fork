@@ -45,7 +45,7 @@ Names such as `MAX_BODY` are source constants, not environment variables. To cha
 
 | What counts | Limit per server | What happens |
 |---|---|---|
-| `serve` (`MAX_CONNECTIONS`) | 256 connections | One thread per connection. A full server or a failure to start a thread gives 503 on plain HTTP, a close without an answer on other transports. The thread that accepts a connection serves it. Two threads (`ACCEPTORS`) wait in `accept`; a thread that is done and not needed there waits up to 1 s (`THREAD_IDLE`) and ends |
+| `serve` (`MAX_CONNECTIONS`) | 256 connections | One thread per connection. A full server or a failure to start a thread gives 503 on plain HTTP, a close without an answer on other transports. The thread that accepts a connection serves it if another one is in `accept`, and else gives it to a thread that waits or to a new one and takes the next, so that no connection waits in the system's queue (where no timeout ends it) until a thread has woken. Two threads (`ACCEPTORS`) wait in `accept`; a thread that is done and not needed there waits up to 1 s (`THREAD_IDLE`) and ends |
 | `serve_async` | `max_connections` defaults to 10,000 (`MAX_ASYNC_CONNECTIONS`) | One more gets 503. The system's open file limit may come first |
 | Async threads | `loops` defaults to 2, `workers` to 8 | Handlers and producers of streamed pieces share the workers. When all are busy, jobs queue |
 | [Handshakes](#transports) (`MAX_HANDSHAKES`) | 64 **of** the 256 connections | One more is closed without an answer |

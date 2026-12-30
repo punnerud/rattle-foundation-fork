@@ -1753,7 +1753,7 @@ mod places {
     /// Serves a connection that ends at once. Returns what comes next and how often a thread was started.
     fn serve(pool: &Threads, start: fn() -> io::Result<()>) -> (io::Result<Next>, usize) {
         let started = AtomicUsize::new(0);
-        let next = pool.serve(Box::new(|| {}), &RUNNING, &|| {
+        let next = pool.serve(Box::new(|| {}), &RUNNING, &|_| {
             started.fetch_add(1, Ordering::SeqCst);
             start()
         });
@@ -1761,23 +1761,25 @@ mod places {
     }
 
     #[test]
-    fn the_last_thread_in_accept_leaves_its_place_to_another_before_it_serves() {
+    fn a_thread_serves_its_connection_only_while_another_one_is_in_accept() {
         // Another thread is there: none is started, and the free place is this one's again.
         let two = pool(2);
+        two.ready.store(1, Ordering::SeqCst);
         let (next, started) = serve(&two, || Ok(()));
         assert_eq!((next.unwrap(), started, two.places().accepting), (Next::Accept, 0, 2));
-        // Nobody is: one is started before the job runs, and has the place.
-        let one = pool(1);
-        let begun = AtomicBool::new(false);
-        let (inner, order) = (Arc::clone(&one), Arc::new(AtomicBool::new(false)));
-        let seen = Arc::clone(&order);
-        let job = move || seen.store(inner.places().accepting == 1, Ordering::SeqCst);
-        let next = one.serve(Box::new(job), &RUNNING, &|| {
-            begun.store(!order.load(Ordering::SeqCst), Ordering::SeqCst);
-            Ok(())
-        });
-        assert_eq!((next.unwrap(), begun.into_inner(), order.load(Ordering::SeqCst)), (Next::Accept, true, true));
-        assert_eq!(one.places().accepting, 2);
+        // Nobody is there, though a second place is counted: a new thread gets the connection, and this one goes on.
+        for places in [1, 2] {
+            let pool = pool(places);
+            let given = AtomicUsize::new(0);
+            let ran = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&ran);
+            let next = pool.serve(Box::new(move || seen.store(true, Ordering::SeqCst)), &RUNNING, &|job| {
+                given.fetch_add(1, Ordering::SeqCst);
+                drop(job);
+                Ok(())
+            });
+            assert_eq!((next.unwrap(), given.into_inner(), ran.load(Ordering::SeqCst), pool.places().accepting), (Next::Accept, 1, false, places));
+        }
     }
 
     #[test]
@@ -1785,31 +1787,40 @@ mod places {
         let one = pool(1);
         let ran = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&ran);
-        let next = one.serve(Box::new(move || seen.store(true, Ordering::SeqCst)), &RUNNING, &|| Err(io::ErrorKind::WouldBlock.into()));
+        let next = one.serve(Box::new(move || seen.store(true, Ordering::SeqCst)), &RUNNING, &|_| Err(io::ErrorKind::WouldBlock.into()));
         assert!(next.is_err());
         assert!(!ran.load(Ordering::SeqCst));
         assert_eq!(one.places().accepting, 1);
     }
 
     #[test]
-    fn a_thread_that_waits_is_given_the_place_and_none_is_started() {
+    fn a_thread_that_waits_is_given_the_connection_and_none_is_started() {
         let full = pool(ACCEPTORS);
         let other = Arc::clone(&full);
-        let waiter = std::thread::spawn(move || (other.come_back(&RUNNING), Instant::now()));
+        let waiter = std::thread::spawn(move || other.come_back(&RUNNING));
         until("no thread waits", || full.places().waiting == 1);
-        full.places().accepting = 1;
-        let before = Instant::now();
-        let job = {
-            let full = Arc::clone(&full);
-            // While this connection is served the other thread takes the place, and it is the only one in `accept`.
-            move || until("the place was not taken", || full.places().given == 0)
-        };
-        full.serve(Box::new(job), &RUNNING, &|| panic!("a thread was started")).unwrap();
-        let (next, at) = waiter.join().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let job = move || tell.send(std::thread::current().id()).unwrap();
+        let next = full.serve(Box::new(job), &RUNNING, &|_| panic!("a thread was started")).unwrap();
         assert_eq!(next, Next::Accept);
-        assert!(at - before < THREAD_IDLE);
-        // (This thread has taken the other place.)
-        assert_eq!(counts(&full), (2, 0));
+        assert_eq!(told.recv_timeout(THREAD_IDLE * 5), Ok(waiter.thread().id()));
+        // It waits again, and leaves when nobody needs it.
+        assert_eq!(waiter.join().unwrap(), Next::Leave);
+        assert_eq!(counts(&full), (ACCEPTORS, 0));
+    }
+
+    #[test]
+    fn a_waiting_thread_ends_after_a_connection_that_left_it_unfit() {
+        let full = pool(ACCEPTORS);
+        let other = Arc::clone(&full);
+        let waiter = std::thread::spawn(move || other.come_back(&RUNNING));
+        until("no thread waits", || full.places().waiting == 1);
+        let since = Instant::now();
+        // As a handler that panicked leaves it.
+        full.serve(Box::new(|| crate::TAINTED.set(true)), &RUNNING, &|_| panic!("a thread was started")).unwrap();
+        assert_eq!(waiter.join().unwrap(), Next::Leave);
+        assert!(since.elapsed() < THREAD_IDLE / 2, "it waited again: {:?}", since.elapsed());
+        assert_eq!(counts(&full), (ACCEPTORS, 0));
     }
 
     #[test]
@@ -1831,12 +1842,14 @@ mod places {
         let one = pool(1);
         assert_eq!(one.come_back(&stopping), Next::Leave);
         assert_eq!(counts(&one), (1, 0));
-        // One that was given before the stop is given up, which ends the server when it was the last.
+        // A connection that was given over before the stop is still served.
         let given = pool(1);
-        given.places().given = 1;
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        given.places().jobs.push_back(Box::new(move || seen.store(true, Ordering::SeqCst)));
         assert_eq!(given.come_back(&stopping), Next::Leave);
-        assert_eq!(given.places().accepting, 0);
-        given.ended().unwrap();
+        assert!(ran.load(Ordering::SeqCst));
+        assert_eq!(given.places().accepting, 1);
     }
 
     #[test]
@@ -1862,9 +1875,33 @@ mod places {
         let two = pool(2);
         two.leave(Err(io::Error::other("no")));
         let (next, started) = serve(&two, || Ok(()));
-        // The one that was started has the other's place, and this thread takes the second again.
-        assert_eq!((next.unwrap(), started, two.places().accepting), (Next::Accept, 1, 2));
+        // The one that was started has the connection, and this thread keeps the place.
+        assert_eq!((next.unwrap(), started, counts(&two).0), (Next::Accept, 1, 1));
+        assert!(!two.places().broken);
     }
+}
+
+/// Connections are taken from the system's queue while the threads that will serve them are not running yet: each
+/// thread of this server begins half a second late, and eight kept connections are answered together, not one after
+/// another (4 seconds).
+#[test]
+fn no_connection_waits_in_the_queue_for_a_thread_to_start() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = crate::Server::new(listener).unwrap();
+    server.stopper().0.slow_threads.store(500, std::sync::atomic::Ordering::SeqCst);
+    let router = Router::new().route("GET", "/id", Box::new(|_: &Call| Response::text(200, "ok")) as Handler);
+    std::thread::spawn(move || server.serve(router));
+    let since = Instant::now();
+    let mut open: Vec<TcpStream> = (0..8).map(|_| TcpStream::connect(address).unwrap()).collect();
+    for stream in &mut open {
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        stream.write_all(b"GET /id HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    }
+    for stream in &mut open {
+        assert!(read_answer(stream).ends_with("ok"));
+    }
+    assert!(since.elapsed() < Duration::from_millis(2500), "{:?}", since.elapsed());
 }
 
 /// A server whose handlers say which thread ran them: `/id`, `/panic` (which names its thread first) and `/switch`.
@@ -1890,7 +1927,19 @@ fn thread_server() -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>, crate::St
 }
 
 fn which_thread(address: SocketAddr, path: &str) -> String {
-    let mut stream = TcpStream::connect(address).unwrap();
+    ask(TcpStream::connect(address).unwrap(), path)
+}
+
+/// Which threads answer `n` connections that are open at the same time. Each holds its thread until
+/// its request is sent, so idle threads of the pool are used too, not only the one or two that
+/// connections made one after another go to.
+fn which_threads(address: SocketAddr, n: usize) -> Vec<String> {
+    let open: Vec<TcpStream> = (0..n).map(|_| TcpStream::connect(address).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(20));
+    open.into_iter().map(|stream| ask(stream, "/id")).collect()
+}
+
+fn ask(mut stream: TcpStream, path: &str) -> String {
     // (a server that never answers fails the test, and does not hang it: the read ends after ten seconds,
     // and the answer is taken as whole when its Content-Length is there, without waiting for the close)
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -1945,14 +1994,17 @@ fn connections_one_after_another_share_threads_and_the_threads_end_when_idle() {
 #[test]
 fn a_connection_is_closed_when_it_has_ended_not_when_its_thread_has_a_new_place() {
     let (address, _, _) = thread_server();
-    // Both places in `accept` are taken by the time that most of these end, so their threads wait for one.
+    // Two threads get into `accept`: the one that accepts the first of these then serves it itself.
+    which_thread(address, "/id");
+    std::thread::sleep(Duration::from_millis(300));
     let mut open: Vec<TcpStream> = (0..6).map(|_| TcpStream::connect(address).unwrap()).collect();
     for stream in &mut open {
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         stream.write_all(b"GET /id HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
         read_answer(stream);
     }
-    for stream in &mut open {
+    // (The first one last: both places in `accept` are taken again by then, so its thread waits for one.)
+    for stream in open.iter_mut().rev() {
         // The client is done, and the server has nothing more to say: it closes at once.
         stream.shutdown(std::net::Shutdown::Write).unwrap();
         let since = Instant::now();
@@ -1968,7 +2020,7 @@ fn a_thread_whose_handler_panicked_is_not_used_again() {
     which_thread(address, "/panic");
     let panicked = seen.lock().unwrap()[0].clone();
     for _ in 0..20 {
-        assert_ne!(which_thread(address, "/id"), panicked, "the thread that caught a panic served another connection");
+        assert!(!which_threads(address, 4).contains(&panicked), "the thread that caught a panic served another connection");
     }
 }
 
@@ -1984,7 +2036,7 @@ fn a_thread_that_a_101_gave_to_the_program_is_not_used_again() {
     }
     let switched = seen.lock().unwrap()[0].clone();
     for _ in 0..20 {
-        assert_ne!(which_thread(address, "/id"), switched, "the thread of a takeover served another connection");
+        assert!(!which_threads(address, 4).contains(&switched), "the thread of a takeover served another connection");
     }
 }
 

@@ -8424,9 +8424,6 @@ CONTROLS = [
      "h2::a_client_that_resets_a_stream_that_waits_for_window_frees_the_connection"),
     # The threads of `serve`: at least one is in `accept` until the end, and none goes there after a stop.
     ("server", "server/src/lib.rs",
-     "                places.given -= 1;\n                if stopping.load(Ordering::SeqCst) {", "                places.given -= 1;\n                if false {",
-     "places::after_a_stop_no_thread_takes_a_place"),
-    ("server", "server/src/lib.rs",
      "places.accepting < ACCEPTORS && !places.broken", "places.accepting < ACCEPTORS",
      "places::a_broken_listener_ends_the_server_when_the_last_thread_gives_up"),
     ("server", "server/src/lib.rs",
@@ -8451,10 +8448,13 @@ CONTROLS = [
      "            TAINTED.set(true);\n            // A panic there", "            // A panic there",
      "a_thread_that_a_101_gave_to_the_program_is_not_used_again"),
     ("server", "server/src/lib.rs",
-     "        if TAINTED.replace(false) {\n            return Ok(Next::Leave);\n        }\n", "",
+     "        if TAINTED.replace(false) {\n            return Next::Leave;\n        }\n", "",
      ("a_thread_whose_handler_panicked_is_not_used_again", "a_thread_that_a_101_gave_to_the_program_is_not_used_again")),
     ("server", "server/src/lib.rs",
-     "let until = Instant::now() + THREAD_IDLE;", "let until = Instant::now() + THREAD_IDLE * 3600;",
+     "                if TAINTED.replace(false) {\n                    return Next::Leave;\n                }\n", "",
+     "places::a_waiting_thread_ends_after_a_connection_that_left_it_unfit"),
+    ("server", "server/src/lib.rs",
+     "let mut until = Instant::now() + THREAD_IDLE;", "let mut until = Instant::now() + THREAD_IDLE * 3600;",
      ("places::a_thread_that_nobody_needs_ends_after_the_idle_time", "?connections_one_after_another_share_threads_and_the_threads_end_when_idle")),
     ("server", "server/src/lib.rs",
      "    if life.prior_knowledge {\n        match h2::sniff", "    if life.prior_knowledge || true {\n        match h2::sniff",
@@ -9116,6 +9116,17 @@ CONTROLS = [
     ('server', 'server/src/asynch.rs',
      '            let _ = socket.shutdown(How::Both);\n        }\n        self.nudge();', '            let _ = (socket, How::Both);\n        }\n        self.nudge();',
      'asynch::switched_connections_have_their_own_limit_and_do_not_count_in_the_connection_limit'),
+    # --- a thread serves its connection only while another one is inside `accept`, not only counted there
+    ('server', 'server/src/lib.rs', 'if self.ready.load(Ordering::SeqCst) == 0 || places.accepting < 2 {', 'if places.accepting < 2 {',
+     ('places::a_thread_serves_its_connection_only_while_another_one_is_in_accept', 'places::a_thread_that_waits_is_given_the_connection_and_none_is_started',
+      'places::a_waiting_thread_ends_after_a_connection_that_left_it_unfit')),
+    # --- a connection that was handed over before the stop is served
+    ('server', 'server/src/lib.rs', 'if let Some(job) = places.jobs.pop_front() {', 'if let Some(job) = places.jobs.pop_front().filter(|_| !stopping.load(Ordering::SeqCst)) {',
+     'places::after_a_stop_no_thread_takes_a_place'),
+    # --- the thread that a connection is handed to is not counted as waiting any more
+    ('server', 'server/src/lib.rs', '                places.waiting -= 1;\n                places.jobs.push_back(job);\n', '                places.jobs.push_back(job);\n',
+     ('places::a_thread_that_waits_is_given_the_connection_and_none_is_started', 'places::a_waiting_thread_ends_after_a_connection_that_left_it_unfit',
+      '?connections_one_after_another_share_threads_and_the_threads_end_when_idle')),
     ('server', 'server/src/lib.rs',
      '                if let Handle::Task(gate) = &conn.handle {\n                    gate.nudge();\n                }\n', '                let _ = conn;\n',
      # With one idle or draining connection the stop can come before its task waits again; it then sees the stop unwoken.

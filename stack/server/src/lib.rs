@@ -111,6 +111,7 @@ use http::request::{blank_line_from, parse, Framing, Parsed, Refused, Request, M
 use http::response::{Response, Takeover, Wire, LAST_CHUNK};
 use http::router::{Found, Router};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown as How, SocketAddr, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -305,6 +306,9 @@ struct Shared {
     fail_accepts: std::sync::atomic::AtomicU32,
     #[cfg(test)]
     fail_code: std::sync::atomic::AtomicI32,
+    /// Test seam: each thread of `serve` begins this many milliseconds late.
+    #[cfg(test)]
+    slow_threads: AtomicU64,
     /// Test seam: the event loops of the async mode start this long after one another.
     #[cfg(test)]
     slow_loops: AtomicBool,
@@ -479,6 +483,8 @@ impl<T: Transport> Server<T> {
             #[cfg(test)]
             fail_code: std::sync::atomic::AtomicI32::new(0),
             #[cfg(test)]
+            slow_threads: AtomicU64::new(0),
+            #[cfg(test)]
             slow_loops: AtomicBool::new(false),
             #[cfg(test)]
             fail_switches: AtomicBool::new(false),
@@ -532,27 +538,34 @@ fn new_thread(job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     std::thread::Builder::new().spawn(job).map(drop)
 }
 
-/// The threads of `serve`. Each runs the accept loop and serves the connection that it accepts itself. Up to
-/// `ACCEPTORS` have a place in `accept`, and at least one has until the server ends: the last one that leaves its
-/// place to serve a connection gives it to a thread that waits, or to a new one, so no connection waits behind another.
+/// The threads of `serve`. Each runs the accept loop. Up to `ACCEPTORS` have a place in `accept`, and at least one has
+/// until the server ends. A thread that gets a connection while another one is in `accept` serves it itself. Else it
+/// gives the connection to a thread that waits, or to a new one, and takes the next: `accept` never waits for a thread
+/// to be woken, which on a busy machine takes long (on Windows Server, a fifth of a second), with the connections in
+/// the system's queue, where no time limit of the server ends them.
 /// A thread that has served its connection takes a free place, or waits `THREAD_IDLE` for one.
 #[derive(Default)]
 struct Threads {
     places: Mutex<Places>,
-    /// Told when a place was given, or nobody will need the threads that wait.
+    /// Threads that are inside `accept` right now.
+    ready: AtomicUsize,
+    /// Told when a connection was given over, or nobody will need the threads that wait.
     given: Condvar,
     /// Told when `Places::ended` is set.
     ended: Condvar,
 }
 
+/// One connection, to be served.
+type Job = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct Places {
     /// Threads that are in `accept`, or on the way there.
     accepting: usize,
-    /// Threads that wait, not counting those that a place in `given` is for.
+    /// Threads that wait, not counting those that a connection in `jobs` is for.
     waiting: usize,
-    /// Places in `accepting` that were given to a thread that waits, and that none has taken yet.
-    given: usize,
+    /// Connections given to threads that wait, and that none has taken yet.
+    jobs: VecDeque<Job>,
     /// A thread gave up its place since `accept` kept failing, and none has succeeded since: nobody takes a new one,
     /// so that the failures of the others are not counted from the start again.
     broken: bool,
@@ -565,51 +578,57 @@ impl Threads {
         self.places.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Runs `job`, a connection that this thread has accepted, once `accept` is left to another thread: one that is
-    /// there, one that waits, or a new one that `start` starts. `Err` when there is none: the job has not run, and
-    /// this thread still has its place.
-    fn serve(&self, job: Box<dyn FnOnce() + Send>, stopping: &AtomicBool, start: &dyn Fn() -> io::Result<()>) -> io::Result<Next> {
-        self.pass_on(start)?;
-        job();
-        if TAINTED.replace(false) {
-            return Ok(Next::Leave);
-        }
-        Ok(self.come_back(stopping))
-    }
-
-    fn pass_on(&self, start: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+    /// Serves `job`, a connection that this thread has accepted: here, if another thread is in `accept`, else on a
+    /// thread that waits or on a new one that `start` starts with it. `Err` when there is none: the job has not run,
+    /// and this thread still has its place.
+    fn serve(&self, job: Job, stopping: &AtomicBool, start: &dyn Fn(Job) -> io::Result<()>) -> io::Result<Next> {
         let mut places = self.places();
         places.broken = false;
-        if places.accepting > 1 {
-            places.accepting -= 1;
-        } else if places.waiting > 0 {
-            places.waiting -= 1;
-            places.given += 1;
-            drop(places);
-            self.given.notify_one();
-        } else {
-            drop(places);
-            return start();
+        if self.ready.load(Ordering::SeqCst) == 0 || places.accepting < 2 {
+            if places.waiting > 0 {
+                places.waiting -= 1;
+                places.jobs.push_back(job);
+                drop(places);
+                self.given.notify_one();
+            } else {
+                drop(places);
+                start(job)?;
+            }
+            return Ok(Next::Accept);
         }
-        Ok(())
+        places.accepting -= 1;
+        drop(places);
+        Ok(self.run(job, stopping))
     }
 
-    /// A place for a thread that has served its connection. `Leave` when none was free in time, or the server stops:
-    /// `stop` connects once for each place that is taken when it has set the flag, so none may be taken after that.
+    /// Serves `job` on this thread, and then what comes next for it.
+    fn run(&self, job: Job, stopping: &AtomicBool) -> Next {
+        job();
+        if TAINTED.replace(false) {
+            return Next::Leave;
+        }
+        self.come_back(stopping)
+    }
+
+    /// A place for a thread that has served its connection; it serves those that are given to it meanwhile. `Leave`
+    /// when none was free in time, or the server stops: `stop` connects once for each place that is taken when it has
+    /// set the flag, so none may be taken after that.
     fn come_back(&self, stopping: &AtomicBool) -> Next {
-        let until = Instant::now() + THREAD_IDLE;
+        let mut until = Instant::now() + THREAD_IDLE;
         let mut places = self.places();
         places.waiting += 1;
         loop {
-            if places.given > 0 {
-                // (Counted already, in `accepting` and out of `waiting`.)
-                places.given -= 1;
-                if stopping.load(Ordering::SeqCst) {
-                    drop(places);
-                    self.leave(Ok(()));
+            // (Counted out of `waiting` already, and in `open`: it is served even when the server stops.)
+            if let Some(job) = places.jobs.pop_front() {
+                drop(places);
+                job();
+                if TAINTED.replace(false) {
                     return Next::Leave;
                 }
-                return Next::Accept;
+                until = Instant::now() + THREAD_IDLE;
+                places = self.places();
+                places.waiting += 1;
+                continue;
             }
             let left = until.saturating_duration_since(Instant::now());
             if places.ended.is_some() || stopping.load(Ordering::SeqCst) || left.is_zero() {
@@ -791,14 +810,26 @@ impl<T: Transport> Acceptor<T> {
         }
     }
 
-    /// A new thread for a place in `accept` that is counted already.
-    fn start(self: &Arc<Self>) -> io::Result<()> {
+    /// A new thread: it serves `first` and then takes a place in `accept` if one is free. With no `first`, its place
+    /// is counted already.
+    fn start(self: &Arc<Self>, first: Option<Job>) -> io::Result<()> {
         let acceptor = Arc::clone(self);
         new_thread(Box::new(move || {
             let Acceptor { router, shared, transport, .. } = &*acceptor;
+            #[cfg(test)]
+            std::thread::sleep(Duration::from_millis(shared.slow_threads.load(Ordering::SeqCst)));
+            if first.is_some_and(|job| shared.pool.run(job, &shared.stopping) == Next::Leave) {
+                return;
+            }
             let patience = Patience { wait: ACCEPT_WAIT, failures: ACCEPT_FAILURES };
-            let serve = |job| shared.pool.serve(job, &shared.stopping, &|| acceptor.start());
-            match accept_connections(&mut || acceptor.accept(), &serve, patience, router, shared, transport) {
+            let serve = |job| shared.pool.serve(job, &shared.stopping, &|job| acceptor.start(Some(job)));
+            let mut accept = || {
+                shared.pool.ready.fetch_add(1, Ordering::SeqCst);
+                let accepted = acceptor.accept();
+                shared.pool.ready.fetch_sub(1, Ordering::SeqCst);
+                accepted
+            };
+            match accept_connections(&mut accept, &serve, patience, router, shared, transport) {
                 // (Its place went to another thread before.)
                 Ok(Next::Leave) => {}
                 Ok(Next::Accept) => shared.pool.leave(Ok(())),
@@ -812,7 +843,7 @@ impl<T: Transport> Acceptor<T> {
 fn accept_loop<T: Transport>(listener: TcpListener, router: Router<Handler>, shared: &Arc<Shared>, transport: Arc<T>) -> io::Result<()> {
     let acceptor = Arc::new(Acceptor { listener: RwLock::new(Some(listener)), router: Arc::new(router), shared: Arc::clone(shared), transport });
     shared.pool.places().accepting = 1;
-    let result = acceptor.start().and_then(|()| shared.pool.ended());
+    let result = acceptor.start(None).and_then(|()| shared.pool.ended());
     drop(acceptor.listener.write().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
     result
 }

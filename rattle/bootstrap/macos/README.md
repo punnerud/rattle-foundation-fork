@@ -72,6 +72,15 @@ python3 -B "$mac/check_programs.py" --compiler build/rattle \
 These two scripts run with the system Bash and a fresh directory for each.
 They check diagnostics. They do not run proofs or need Bazel's logic cache.
 
+To check that the test of the time calls notices a bug in them, run
+
+```sh
+python3 -B "$mac/tests/time_verify/planted.py" build/rattle
+```
+
+It plants 35 bugs in a copy of the sources and builds the compiler anew for each,
+which takes about 20 minutes on an M4 Pro. Bugs named after the compiler run alone.
+
 To check linking across optimization levels and object table boundaries, run
 
 ```sh
@@ -188,7 +197,7 @@ except where a test is named. On a Mac, `python3 rattle/bootstrap/macos/check_na
 | `time` | the seconds, given and also written through the pointer | the same | `CallKind::DirectLong(IMP_TIME)`, no conversion. aarch64 Linux has no such call at all: glibc builds it there from `clock_gettime(CLOCK_REALTIME_COARSE)` |
 | `times` | ticks since a point the kernel picks; since Linux 2.6 it is set so the count passes through -1 about 41 s after boot | ticks since the epoch (libc's own `gettimeofday` times CLK_TCK) | `CallKind::DirectLong(IMP_TIMES)`. POSIX calls the reference arbitrary and both are, so nothing is translated. CLK_TCK is 100 on both, measured by `sysconf(_SC_CLK_TCK)` and by a half-second delta on two Macs. Darwin's number is around 1.8e11, so a program that keeps it in 32 bits overflows where Linux's would not |
 | `utime`, `settimeofday` | `struct utimbuf` is two `time_t`; `settimeofday` takes a `timeval` | the same `utimbuf`; `settimeofday` reads 12 of the 16 bytes | `utime` is `CallKind::DirectInt`, no conversion. `settimeofday` has its own routine for three ranges Linux holds and Darwin does not: a `tv_usec` of a million or more, a `tv_sec` of 8277292036 or more, and a `tz_minuteswest` outside -900 to 900. Linux checks the two number ranges before it looks at the privilege, and the zone after, in `do_sys_settimeofday64`; all three are refused here before the call, so an unprivileged caller gets EINVAL for a wide zone where Linux gives EPERM. Knowing the privilege is what it would take to match that, and the call is refused either way. Darwin refuses none of them; the kernel normalises what it is given, so a privileged program would set a time or a zone Linux refuses outright. The two number compares are unsigned, so a negative count, which Linux also refuses, is caught as a very large one, and a `tv_usec` of 2^32 or more, whose low 32 bits Darwin would read, is caught with it. The zone is widened with sign first, since both ends of its range matter. Linux also refuses a time earlier than the uptime, which is not translated |
-| `getrusage` | RUSAGE_SELF 0, CHILDREN -1, THREAD 1. `ru_maxrss` in KiB | 0, -1, (none). In bytes | `CallKind::Getrusage` divides it. THREAD gives EINVAL. The other fields have the same places. Test `tests/programs/linux/about_itself` |
+| `getrusage` | RUSAGE_SELF 0, CHILDREN -1, THREAD 1. `ru_maxrss` in KiB | 0, -1, (none). In bytes | `CallKind::Getrusage` divides it. THREAD gives EINVAL. The other fields have the same places. `exec` clears the numbers of CHILDREN on macOS, and Linux keeps them. Test `tests/programs/linux/about_itself` |
 | `getpriority`, `setpriority` | the answer is 20 less the nice value, 1 to 40, which goes up to 19 | the nice value itself, up to 20 | `CallKind::Getpriority` and `Setpriority`. A nice value of 20, which another program can set, is given as 19. A kind above 2 gives EINVAL, since Darwin has more. A negative number gives ESRCH, where Darwin says EINVAL. A user's number of 2^31 or more gives ESRCH too, and Linux takes it. On Linux the nice value is a thread's: `setpriority` for the process 0 leaves its other threads alone. On Darwin it is the whole process's. A user's processes are those with that effective user, and on Linux those with that real user. The same test |
 | `getresuid`, `getresgid` | three numbers | (no such call) | `CallKind::ThreeIds` reads them from the kernel's record of the process (`proc_pidinfo`). A sandbox can refuse that (EPERM), and Linux's call can't fail so. The same test, and `each_call_about_a_process_has_a_routine` for the places in the record |
 | `getpgrp`, `getpgid`, `getsid`, `setsid`, `getgroups` | | the same | none needed. Darwin's `getgroups` lists at most 16 groups, and the first is the effective group, which Linux's list need not have. The same test |

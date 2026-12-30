@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import types
 import unittest
@@ -678,6 +679,116 @@ class Shards(unittest.TestCase):
         sh = B.split({"tests": self.labels(40), "proofs": [], "notes": [], "errors": [], "reason": "", "full": {}},
                      {"defaults": {"tests": 3600.0}})
         self.assertIn("NOT RUN here", B.render(sh))
+
+
+class SharedLibraries(unittest.TestCase):
+    """core and std are proved once in a run for the shards that wait; the heavy shard does not wait."""
+
+    def shards(self, proofs=6, tests=1, heavy=True, ws="rattle"):
+        first = [{"ws": "rattle", "labels": ["//compiler:h"], "seconds": 9000, "heavy": True}] if heavy else []
+        rest = [{"ws": ws, "labels": [f"//p:{i}"], "seconds": 100} for i in range(proofs)]
+        return {"proofs": first + rest, "tests": [{"ws": "rattle", "labels": ["//t:t"], "seconds": 1}] * tests}
+
+    def test_the_heavy_shard_starts_at_once_and_the_others_of_rattle_wait(self):
+        sh = self.shards()
+        sh["proofs"].append({"ws": "rattle/reference", "labels": ["//:r"], "seconds": 1})
+        first, later, share = B.proof_matrices(sh, True)
+        self.assertTrue(share)
+        self.assertEqual([e["index"] for e in first["include"]], [1, 8])
+        self.assertEqual([e["index"] for e in later["include"]], [2, 3, 4, 5, 6, 7])
+        self.assertEqual({e["of"] for e in first["include"] + later["include"]}, {8})
+
+    def test_nothing_waits_without_a_heavy_shard_or_with_few_shards_to_serve(self):
+        for sh in (self.shards(heavy=False), self.shards(proofs=4, tests=1), self.shards(proofs=0, tests=9),
+                   self.shards(proofs=9, ws="rattle/reference")):
+            first, later, share = B.proof_matrices(sh, True)
+            self.assertFalse(share, sh)
+            self.assertEqual((first, later), (B.matrix(sh, "proofs"), {"include": []}))
+
+    def test_a_workflow_that_does_not_ask_keeps_every_proof_in_one_matrix(self):
+        sh = self.shards()
+        self.assertEqual(B.proof_matrices(sh, False), (B.matrix(sh, "proofs"), {"include": []}, False))
+
+    def run_with(self, make_archive, ws="rattle", taking=0):
+        """-> (the commands, whether the unpacked cache was there at each, the status, what was said)"""
+        calls, there, said = [], [], io.StringIO()
+        sh = {"proofs": [{"ws": ws, "labels": ["//p:a"], "seconds": 1}], "tests": []}
+        with tempfile.TemporaryDirectory() as t:
+            archive = Path(t) / "libraries.tar.gz"
+            make_archive(Path(t), archive)
+
+            def runner(cmd, cwd):
+                calls.append(cmd)
+                there.append((Path(t) / "library-cache").exists())
+                return taking if len(calls) == 1 and any(a.startswith("--disk_cache=") for a in cmd) else 0
+            with mock.patch.dict(os.environ, {B.CACHE_ENV: str(archive), "RUNNER_TEMP": t}), contextlib.redirect_stdout(said):
+                status = B.run_shard(sh, "proofs", 1, t, runner=runner, free=lambda p: 100.0)
+            there.append((Path(t) / "library-cache").exists())
+        return calls, there, status, said.getvalue()
+
+    @staticmethod
+    def good(folder, archive):
+        (folder / "made" / "cas").mkdir(parents=True)
+        (folder / "made" / "cas" / "x").write_text("1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            B.build_libraries(folder, folder / "made", archive, runner=lambda cmd, cwd: 0)
+
+    @staticmethod
+    def cached(cmd):
+        return [a for a in cmd if "cache" in a or "upload" in a]
+
+    def test_a_shard_takes_the_libraries_and_runs_its_own_targets_without_the_cache(self):
+        calls, there, status, said = self.run_with(self.good)
+        self.assertEqual((len(calls), status), (2, 0))
+        take, own = calls
+        flags = ["build", *B.BUILD_FLAGS, *B.BAZEL_FLAGS]
+        self.assertEqual(take[1:1 + len(flags)], flags)
+        self.assertEqual(take[-len(B.LIBRARIES):], B.LIBRARIES)
+        self.assertIn("--remote_download_outputs=all", take)
+        self.assertEqual(len([a for a in take if a.startswith("--disk_cache=") and a.endswith("library-cache")]), 1)
+        self.assertEqual(self.cached(own), [])
+        self.assertEqual(own[-len(B.AFTER_TAKING):], B.AFTER_TAKING)
+        self.assertEqual(there, [True, False, False])
+        self.assertIn("from the job rattle-libraries of this run", said)
+
+    def test_when_taking_the_libraries_fails_the_shard_runs_as_before_and_its_status_is_its_own(self):
+        calls, there, status, said = self.run_with(self.good, taking=1)
+        self.assertEqual((len(calls), self.cached(calls[1]), status, there[1]), (2, [], 0, False))
+        self.assertIn("failed (status 1)", said)
+
+    def test_an_archive_that_breaks_half_way_leaves_no_half_folder_behind(self):
+        def half(tar, into, **_):
+            Path(into).mkdir(parents=True)
+            (Path(into) / "half").write_text("1")
+            raise EOFError("the archive ends early")
+
+        with mock.patch.object(tarfile.TarFile, "extractall", half):
+            calls, there, _, said = self.run_with(self.good)
+        self.assertEqual((len(calls), self.cached(calls[0]), there), (1, [], [False, False]))
+        self.assertIn("broken", said)
+
+    def test_without_the_archive_or_with_a_broken_one_the_shard_proves_as_before_and_says_so(self):
+        for make, why in ((lambda folder, archive: None, "none here"),
+                          (lambda folder, archive: archive.write_bytes(b"not an archive"), "broken")):
+            calls, _, _, said = self.run_with(make)
+            self.assertEqual((len(calls), self.cached(calls[0])), (1, []), why)
+            self.assertNotIn(B.AFTER_TAKING[0], calls[0], why)
+            self.assertIn(why, said)
+
+    def test_a_workspace_other_than_rattle_takes_no_cache(self):
+        calls = self.run_with(self.good, ws="rattle/reference")[0]
+        self.assertEqual((len(calls), self.cached(calls[0])), (1, []))
+
+    def test_the_libraries_are_built_with_the_flags_of_a_shard_and_a_failed_build_packs_nothing(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stdout(io.StringIO()):
+            (Path(t) / "c").mkdir()
+            rc = B.build_libraries(t, Path(t) / "c", Path(t) / "a.tar.gz", runner=lambda cmd, cwd: calls.append(cmd) or 1)
+            self.assertFalse((Path(t) / "a.tar.gz").exists())
+        self.assertEqual(rc, 1)
+        flags = ["build", *B.BUILD_FLAGS, *B.BAZEL_FLAGS]
+        self.assertEqual(calls[0][1:1 + len(flags)], flags)
+        self.assertEqual(calls[0][-len(B.LIBRARIES):], B.LIBRARIES)
 
 
 class Timings(unittest.TestCase):

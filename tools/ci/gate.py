@@ -32,7 +32,15 @@ KNOWN = {"success", "failure", "cancelled", "skipped"}
 # required, and a failed, cancelled or unavailable one is no problem of its own: then these jobs run (their `if:` says so) and
 # must pass like any required job.
 REMOTE = "rattle-remote"
-COVERED = ("rattle-tests", "rattle-proofs")
+COVERED = ("rattle-tests", "rattle-proofs", "rattle-proofs-rest")
+
+# The proofs shards that wait for the proved libraries are a job of their own, which the plan cannot name: only `rattle-select`
+# knows whether a run has any. When it says so, that job must pass like the one the plan named.
+REST = "rattle-proofs-rest"
+
+# The job that proves those libraries only saves time: without it every shard proves them itself, and the shards are judged on
+# their own. So, like REMOTE, it is never a problem of its own, whether it failed, was cancelled or ran into its limit.
+LIBRARIES = "rattle-libraries"
 
 # Every key of the plan that a job of ci.yml reads, and the sub-keys of the ones that are objects. A plan that lacks one comes
 # from a planner older or newer than this gate; "nothing is required" would be a guess, so it is red (test_plan keeps this
@@ -81,6 +89,9 @@ def judge(needs):
     lacks = missing_keys(plan)
     if lacks:
         return [f"the plan lacks {', '.join(lacks)}: it was made by another version of the planner than this gate, so what had to run is unknown"]
+    said = ((needs.get("rattle-select") or {}).get("outputs") or {}).get("share")
+    if "rattle-proofs" in required and said == "true":
+        required = required + [REST]
     for job in required:
         if job not in needs:
             problems.append(f"{job}: required by the plan, but the gate does not wait for it")
@@ -88,7 +99,7 @@ def judge(needs):
         result = (info or {}).get("result")
         if result not in KNOWN:
             problems.append(f"{job}: unknown result {result!r}")
-        elif job == REMOTE:
+        elif job in (REMOTE, LIBRARIES):
             continue
         elif job in COVERED and job in required and result == "skipped" and remote_passed(needs):
             continue

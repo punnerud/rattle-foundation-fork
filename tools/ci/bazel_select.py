@@ -32,8 +32,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -72,6 +74,18 @@ BAZEL_FLAGS = ["--jobs=4", "--local_resources=cpu=4", "--local_resources=memory=
                "--noshow_progress", "--curses=no"]
 BUILD_FLAGS = ["--define", "checked=off", "--keep_going"]
 TEST_FLAGS = ["--define", "checked=off", "--keep_going", "--flaky_test_attempts=2", "--test_output=errors"]
+
+# Nearly every shard of `rattle` proves these before its own targets (6 to 20 minutes of a shard, 30 December 2026). When a run has
+# a heavy shard and SHARE_FROM others, the job `rattle-libraries` proves them once, into a disk cache that it hands to those others
+# as an artifact of the run. The heavy shard does not wait: it decides when the run ends.
+LIBRARIES = ["//library/core:core", "//library/std:std"]
+SHARE_FROM = 6
+CACHE_ENV = "RATTLE_LIBRARY_CACHE"      # where a shard looks for that archive
+SHARE_ENV = "RATTLE_SHARE_LIBRARIES"    # "1": the workflow has the jobs for it (ci.yml; nightly.yml has not)
+# For the commands of a shard after the libraries came out of the disk cache. Without it Bazel 9.3.1, which by default analyses
+# and builds at once, proves them again in a command that has no disk cache, although the outputs are there and the action cache
+# was filled by the command before (measured 30 December 2026: 62 actions again, with the flag none).
+AFTER_TAKING = ["--noexperimental_merged_skyframe_analysis_execution"]
 
 NO_TESTS = 4        # Bazel's status when the build passed and no target was a test
 
@@ -349,6 +363,63 @@ def matrix(shards_file, kind):
     return {"include": [{"index": i + 1, "of": n, "limit": group[i].get("limit", default) if i < len(group) else default} for i in range(n)]}
 
 
+def proof_matrices(shards_file, wanted):
+    """The proofs as two matrices: the shards that start at once, those that wait for the proved libraries, and whether any wait.
+    Waiting pays only beside a heavy shard, which ends the run whatever the others do, and only with SHARE_FROM shards to serve.
+    Only a workflow that asks (`wanted`) is given two: one that reads `proofs` alone would drop the second without a word."""
+    full = matrix(shards_file, "proofs")["include"]
+    group = shards_file["proofs"]
+    later = {i + 1 for i, s in enumerate(group) if s["ws"] == reach.RATTLE and not s.get("heavy")}
+    if not (wanted and later and any(s.get("heavy") for s in group) and len(later) + len(shards_file["tests"]) >= SHARE_FROM):
+        return {"include": full}, {"include": []}, False
+    return ({"include": [e for e in full if e["index"] not in later]},
+            {"include": [e for e in full if e["index"] in later]}, True)
+
+
+def build_libraries(root, cache, archive, bazel="bazel", runner=subprocess.call):
+    """Proves LIBRARIES with the flags of a shard and packs the disk cache that this leaves into `archive`."""
+    cwd = Path(root) / reach.RATTLE
+    rc = runner([bazel, "build", *BUILD_FLAGS, *BAZEL_FLAGS, lockfile_flag(cwd), f"--disk_cache={cache}", *LIBRARIES], cwd=cwd)
+    if rc:
+        print(f"the libraries did not build (status {rc}): no archive, every shard proves them itself")
+        return rc
+    Path(archive).parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "w:gz", compresslevel=1) as tar:
+        tar.add(cache, arcname=".")
+    print(f"packed {Path(archive).stat().st_size >> 20} MB")
+    return 0
+
+
+def library_cache(archive, into):
+    """Unpacks the archive of `rattle-libraries` -> the folder, or None. It is never an error: a shard without it proves the
+    libraries itself, and the log says which of the two happened."""
+    if not archive or not Path(archive).is_file():
+        print("library cache: none here, this shard proves core and std itself")
+        return None
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(into, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as e:
+        shutil.rmtree(into, ignore_errors=True)
+        print(f"library cache: the archive is broken ({e}), this shard proves core and std itself")
+        return None
+    print(f"library cache: from the job rattle-libraries of this run, in {into}")
+    return Path(into)
+
+
+def take_libraries(cache, cwd, bazel="bazel", runner=subprocess.call):
+    """Lays the libraries out of the disk cache `cache` into Bazel's output folder, then deletes the cache. The shard's own command
+    runs without it: Bazel 9 writes every result into a disk cache that it is given, also under `--noremote_upload_local_results`
+    (RemoteExecutionService.getWriteCachePolicy), which would store the shard's outputs twice on a small disk. The flags that
+    configure the build are those of a shard, so its command finds the results in the action cache; `all`, so that the files of
+    the actions in between lie on the disk and not only in the cache that goes."""
+    rc = runner([bazel, "build", *BUILD_FLAGS, *BAZEL_FLAGS, lockfile_flag(cwd), f"--disk_cache={cache}",
+                 "--remote_download_outputs=all", *LIBRARIES], cwd=cwd)
+    shutil.rmtree(cache, ignore_errors=True)
+    if rc:
+        print(f"library cache: taking the libraries out of it failed (status {rc}), this shard proves what is missing itself")
+
+
 def render(shards_file):
     """Markdown for the job summary."""
     t, p, n = shards_file["tests"], shards_file["proofs"], shards_file["not_run"]
@@ -465,6 +536,12 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
         timer = threading.Timer(WARN_AT * limit_minutes * 60, warn)
         timer.daemon = True
         timer.start()
+    after_taking = []
+    if s["ws"] == reach.RATTLE:
+        cache = library_cache(os.environ.get(CACHE_ENV), tmp / "library-cache")
+        if cache:
+            take_libraries(cache, cwd, bazel, runner)
+            after_taking = AFTER_TAKING
     start = free(cwd if cwd.exists() else ".")
     groups = [s["labels"]] if start > whole_above else by_package(s["labels"])
     for n, labels_of in enumerate(groups, 1):
@@ -476,7 +553,7 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
         verb = ["test", *TEST_FLAGS] if s["ws"] == "rattle" else ["build", *BUILD_FLAGS]
         bep = tmp / f"bep-{kind}-{index}-{n}.json"
         seen.append(bep)
-        common = [*BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"]
+        common = [*BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}", *after_taking]
         rc = runner([bazel, *verb, *common], cwd=cwd)
         if rc == NO_TESTS and kind == "proofs" and verb[0] == "test":
             # A proof target can be a library or a filegroup, whose proofs run when it is built. The build gives the answer.
@@ -603,6 +680,11 @@ def main(argv):
     local_cmd.add_argument("--base", default="HEAD", help="commit to compare with the working tree (default HEAD)")
     local_cmd.add_argument("--bazel", default="bazel")
     local_cmd.add_argument("--run", action="store_true", help="also run the targets in this checkout")
+    lib = sub.add_parser("libraries", help="prove core and std into a disk cache and pack it, for the shards of the same run")
+    lib.add_argument("--root", required=True)
+    lib.add_argument("--cache", required=True)
+    lib.add_argument("--archive", required=True)
+    lib.add_argument("--bazel", default="bazel")
     c = sub.add_parser("check-timings", help="every label under 'targets' in bazel_timings.json still names a target")
     c.add_argument("--root", default=str(ROOT))
     a = ap.parse_args(argv)
@@ -612,6 +694,8 @@ def main(argv):
         except (OSError, UnicodeError, subprocess.CalledProcessError, RuntimeError) as e:
             print(f"could not check local changes: {e}", file=sys.stderr)
             return 2
+    if a.cmd == "libraries":
+        return build_libraries(a.root, a.cache, a.archive, a.bazel)
     if a.cmd == "check-timings":
         gone = timed_targets_that_are_gone(a.root)
         for label, why in gone:
@@ -627,8 +711,10 @@ def main(argv):
         (Path(a.out) / "shards.json").write_text(json.dumps(sh), encoding="utf-8")
         if a.github_output:
             with open(a.github_output, "a", encoding="utf-8") as fh:
-                for kind in ("tests", "proofs"):
-                    fh.write(f"{kind}=" + json.dumps(matrix(sh, kind), separators=(",", ":")) + "\n")
+                first, later, share = proof_matrices(sh, os.environ.get(SHARE_ENV) == "1")
+                for key, value in (("tests", matrix(sh, "tests")), ("proofs", first), ("proofs_after", later)):
+                    fh.write(f"{key}=" + json.dumps(value, separators=(",", ":")) + "\n")
+                fh.write(f"share={'true' if share else 'false'}\n")
                 fh.write("not_run=" + str(len(sh["not_run"])) + "\n")
         text = render(sh)
         if a.summary:

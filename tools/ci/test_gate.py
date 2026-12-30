@@ -147,6 +147,32 @@ class Gate(unittest.TestCase):
         self.assertIn("Not green", text)
 
 
+class SharedLibraries(unittest.TestCase):
+    def judged(self, share, rest):
+        results = {"rattle-proofs": "success", "rattle-select": "success", "rattle-proofs-rest": rest}
+        n = needs(["rattle-proofs", "rattle-select"], results)
+        n["rattle-select"]["outputs"] = {"share": share, "not_run": "0"}
+        return G.judge(n)
+
+    def test_the_shards_that_waited_must_pass_when_the_selection_says_there_are_some(self):
+        self.assertEqual(self.judged("true", "success"), [])
+        self.assertEqual(self.judged("false", "skipped"), [])
+        self.assertIn("rattle-proofs-rest: had to run and its result is skipped", self.judged("true", "skipped"))
+
+
+    def test_the_job_that_proves_the_libraries_is_never_judged_and_the_shards_always_are(self):
+        for ended in ("failure", "cancelled"):
+            results = {"rattle-proofs": "success", "rattle-tests": "success", "rattle-select": "success",
+                       "rattle-proofs-rest": "success", "rattle-libraries": ended}
+            required = ["rattle-proofs", "rattle-tests", "rattle-select"]
+            n = needs(required, results)
+            n["rattle-select"]["outputs"] = {"share": "true", "not_run": "0"}
+            self.assertEqual(G.judge(n), [], ended)
+            for rest in ("skipped", "failure", "cancelled"):
+                n["rattle-proofs-rest"] = {"result": rest, "outputs": {}}
+                self.assertEqual(len(G.judge(n)), 1, f"{ended}, {rest}")
+
+
 class RemoteRun(unittest.TestCase):
     """The run on BuildBuddy may stand in for the test and proof shards of GitHub, and only by saying `pass`."""
     BASE = REQUIRED + ["rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs"]

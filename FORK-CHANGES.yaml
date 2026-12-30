@@ -2175,3 +2175,8 @@ files:
   - {"path": "rattle/library/third_party/rust/std/src/io.rt", "change": "edited", "why": "`std::io::read` states that it only reads from the descriptor that it is given, as `write` states for writes (#1077)"}
   - {"path": "rattle/tests/programs/allowing/variants.sh", "change": "edited", "why": "A `main` limited to reading standard input is refused if it reads from another descriptor (#1077)"}
   - {"path": "rattle/tests/programs/BUILD.bazel", "change": "edited", "why": "The variants of `allowing` also use `allowing/input` (#1077)"}
+  - {"path": "rattle/library/third_party/rust/core/src/cmp.rt", "change": "edited", "why": "`total_if` clauses that say when slice equality ends, by position: on `are_equal`, `PartialEq for &[A]` and `PartialEq for [A; N]` (#452)"}
+  - {"path": "rattle/library/third_party/rust/alloc/src/vec.rt", "change": "edited", "why": "`total_if` clause on `PartialEq for Vec`: positional element equality, plus the allocator's conditions as `Clone` carries them (#452)"}
+  - {"path": "rattle/library/core/proofs/Sequences/Search.antt", "change": "edited", "why": "Answer the `are_equal-ends` and `are_equal-allowed` goals of `starts_with` and `ends_with` (#452)"}
+  - {"path": "rattle/library/alloc/proofs/Vec/Answers.antt", "change": "edited", "why": "The needs record of `PartialEq for Vec` (#452)"}
+  - {"path": "rattle/library/alloc/proofs/Lib.antt", "change": "edited", "why": "Export the needs record of `PartialEq for Vec` (#452)"}

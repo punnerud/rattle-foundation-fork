@@ -65,13 +65,11 @@ pub emit-measure_body-measure_next_witness-requires-clause-opened_owned :
 emit-measure_body-measure_next_witness-requires-clause-opened_owned known =
     rw known.pop.ensures.rest (each_prefix _ _ _ known.loop-walk.invariant.opened)
 
-pub emit-measure_body-and_then-requires-layout-requires :
-    goal.emit-measure_body-and_then-requires-layout-requires-goal
-emit-measure_body-and_then-requires-layout-requires known value picked =
+pub emit-measure_body-layout-requires : goal.emit-measure_body-layout-requires-goal
+emit-measure_body-layout-requires known =
     let env : OwnsAll known.loop-walk.types known.unwrap_or-around.result.now = grind in
     let owned = known.resolve.ensures.known _ env in
-    let ok : known.resolve.result ≡ Ok value = grind_qf in
-    record { lower = λ _. rw ok at owned }
+    rw known.in-Ok.is at owned
 
 pub emit-measure_body-loop-arg-preserved : goal.emit-measure_body-loop-arg-preserved-goal
 emit-measure_body-loop-arg-preserved known =
@@ -145,5 +143,61 @@ emit-measure_body-loop-walk-preserved known =
             env = keeps_all _ _ done.learns was.env;
             opened = done.opened_owned;
             frames = done.frames rest;
+          }
+    ]
+
+-- After a statement: a body that is entered pushes a frame without witnesses, and only `WithStorage`, a
+-- call's arguments and `WithWitness` change the types.
+pub emit-measure_body-loop-walk-preserved-2 : goal.emit-measure_body-loop-walk-preserved-2-goal
+emit-measure_body-loop-walk-preserved-2 known =
+    let was = known.loop-walk.invariant in
+    elim known.after-match-stmt.branch [
+      | inl way ↦
+          let step : Learns known.loop-walk.types way.match-resolve.types (λ _. ⊤) = grind_qf in
+          rw (way.types-is, way.opened-is, way.walk-is, way.enter-in-WithStorage.ensures.open) record {
+            learns = grind_qf;
+            env = keeps_all _ _ step was.env;
+            opened = keeps_open _ _ step was.opened;
+            frames = each_cons _ _ _ (λ _ no. absurd (cc only no))
+              (rw known.next-stmt.ensures.open (λ p at w is v index. step.owns _ (was.frames p at w is v index)));
+          }
+      | inr (inl way) ↦
+          let arg = way.loop-arg.invariant in
+          rw (way.types-is, way.opened-is, way.walk-is)
+            record { learns = arg.learns; env = arg.env; opened = arg.opened; frames = arg.frames }
+      | inr (inr (inl way)) ↦
+          rw (way.types-is, way.opened-is, way.walk-is, way.enter-in-Cond.ensures.open) record {
+            learns = was.learns; env = was.env; opened = was.opened;
+            frames = each_cons _ _ _ (λ _ no. absurd (cc only no)) (rw known.next-stmt.ensures.open was.frames);
+          }
+      | inr (inr (inr (inl way))) ↦
+          rw (way.types-is, way.opened-is, way.walk-is) record {
+            learns = was.learns; env = was.env; opened = was.opened;
+            frames = elim way.match-next-in-Switch.branch [
+              | inl some_arm ↦
+                  rw (some_arm.walk-is, some_arm.enter-in-Some-2.ensures.open)
+                    (each_cons _ _ _ (λ _ no. absurd (cc only no)) (rw known.next-stmt.ensures.open was.frames))
+              | inr other ↦
+                  rw (other.walk-is, other.enter-in-None-2.ensures.open)
+                    (each_cons _ _ _ (λ _ no. absurd (cc only no)) (rw known.next-stmt.ensures.open was.frames))
+            ];
+          }
+      | inr (inr (inr (inr (inl way)))) ↦
+          let done = way.measure_next_witness-in-WithWitness.ensures in
+          rw (way.types-is, way.opened-is, way.walk-is) record {
+            learns = grind_qf;
+            env = keeps_all _ _ done.learns was.env;
+            opened = done.opened_owned;
+            frames = done.frames (rw known.next-stmt.ensures.open was.frames);
+          }
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+          rw (way.types-is, way.opened-is, way.walk-is, way.enter-in-Block.ensures.open) record {
+            learns = was.learns; env = was.env; opened = was.opened;
+            frames = each_cons _ _ _ (λ _ no. absurd (cc only no)) (rw known.next-stmt.ensures.open was.frames);
+          }
+      | inr (inr (inr (inr (inr (inr way))))) ↦
+          rw (way.types-is, way.opened-is, way.walk-is) record {
+            learns = was.learns; env = was.env; opened = was.opened;
+            frames = rw known.next-stmt.ensures.open was.frames;
           }
     ]

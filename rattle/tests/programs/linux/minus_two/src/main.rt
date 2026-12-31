@@ -13,6 +13,9 @@ use std::os::linux;
 
 const MINUS_TWO: u32 = 0xFFFF_FFFE;
 
+/// -100, Linux's AT_FDCWD.
+const AT_FDCWD: u32 = 0xFFFF_FF9C;
+
 /// O_WRONLY, O_CREAT and O_NOCTTY.
 const CREATE: u32 = 0x141;
 
@@ -39,8 +42,9 @@ fn main() -> io::Result<()> {
     assert!(!fs::exists("made")?);
 
     // An absolute name doesn't use the descriptor.
-    let absolute = format!("{folder}/victim\0");
-    assert!(linux::unlinkat(MINUS_TWO, absolute.as_bytes(), 0) == 0);
+    assert!(linux::newfstatat(MINUS_TWO, b"/\0", &mut status, 0) == 0);
+    // -100 is still the working directory.
+    assert!(linux::unlinkat(AT_FDCWD, b"victim\0", 0) == 0);
     assert!(!fs::exists("victim")?);
     Ok(())
 }

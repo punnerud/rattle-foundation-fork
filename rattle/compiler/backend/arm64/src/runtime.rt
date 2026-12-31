@@ -986,6 +986,55 @@ fn emit_sockaddr_result(b: &mut CodeBuf, imp: u32, addr: u32, len: u32) {
     b.emit(add_imm(SP, SP, 48));
 }
 
+/// Darwin's receive with no room answers 0 at once if no datagram has come, and Linux's waits for one, or says
+/// EAGAIN. So such a receive from a datagram socket gets a byte of room here, which `end_receive` doesn't count. It
+/// takes the arguments of `recvfrom` and keeps them, saves FP and LR, and leaves SP 80 bytes lower: the arguments,
+/// then the socket's type at 48, then the byte of room at 56.
+fn begin_receive(b: &mut CodeBuf) {
+    let ready = b.new_label();
+    b.emit(sub_imm(SP, SP, 80));
+    b.emit(stp_off(FP, LR, SP, 8));
+    b.emit(stp_off(X0, X1, SP, 0));
+    b.emit(stp_off(X2, X3, SP, 2));
+    b.emit(stp_off(X4, X5, SP, 4));
+    b.emit(str_uoff(Width::B64, XZR, SP, 6));
+    b.cbnz(X2, ready);
+    b.emit(movz(X9, 4, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 7)); // the size of the type
+    b.emit(movz(X1, 0xffff, 0)); // SOL_SOCKET
+    b.emit(movz(X2, 0x1008, 0)); // SO_TYPE
+    b.emit(add_imm(X3, SP, 48));
+    b.emit(add_imm(X4, SP, 56));
+    b.call_import(IMP_GETSOCKOPT);
+    b.emit(sxt(Width::B32, X0, X0));
+    b.cbnz(X0, ready); // not a socket
+    b.emit(ldr_uoff(Width::B64, X9, SP, 6));
+    b.emit(cmp_imm(X9, 1)); // SOCK_STREAM
+    b.b_cond(Cond::Ls, ready);
+    b.emit(add_imm(X9, SP, 56));
+    b.emit(str_uoff(Width::B64, X9, SP, 1));
+    b.emit(movz(X9, 1, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 2));
+    b.bind(ready);
+    b.emit(ldp_off(X0, X1, SP, 0));
+    b.emit(ldp_off(X2, X3, SP, 2));
+    b.emit(ldp_off(X4, X5, SP, 4));
+}
+
+/// Answers 0 for the byte of room that `begin_receive` gave, and takes its frame away. It uses X9.
+fn end_receive(b: &mut CodeBuf) {
+    let done = b.new_label();
+    b.emit(ldr_uoff(Width::B64, X9, SP, 6));
+    b.emit(cmp_imm(X9, 1));
+    b.b_cond(Cond::Ls, done); // the caller had room, or the socket is a stream
+    b.emit(cmp_imm(X0, 0));
+    b.b_cond(Cond::Le, done);
+    b.emit(movz(X0, 0, 0));
+    b.bind(done);
+    b.emit(ldp_off(FP, LR, SP, 8));
+    b.emit(add_imm(SP, SP, 80));
+}
+
 /// The registers hold where an address is, the room for it and its whole length. It uses X9.
 fn map_family(b: &mut CodeBuf, addr: u32, room: u32, len: u32) {
     let keep_family = b.new_label();
@@ -2664,23 +2713,26 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
         }
         CallKind::SockaddrResult(imp, addr, len) => {
             if imp == IMP_RECVFROM {
+                begin_receive(&mut b);
                 cap_count(&mut b, X2);
                 map_message_flags(&mut b, X3);
+                emit_sockaddr_result(&mut b, imp, addr, len);
+                end_receive(&mut b);
+            } else {
+                emit_sockaddr_result(&mut b, imp, addr, len);
             }
-            emit_sockaddr_result(&mut b, imp, addr, len);
             b.emit(RET);
         }
         CallKind::RecvfromNoAddress => {
             // Darwin reads a length even where there is no address.
-            b.emit(stp_pre(FP, LR, SP, -2));
-            b.emit(mov_sp(FP, SP));
+            begin_receive(&mut b);
             cap_count(&mut b, X2);
             map_message_flags(&mut b, X3);
             b.emit(movz(X4, 0, 0));
             b.emit(movz(X5, 0, 0));
             b.call_import(IMP_RECVFROM);
             check_posix_error(&mut b);
-            b.emit(ldp_post(FP, LR, SP, 2));
+            end_receive(&mut b);
             b.emit(RET);
         }
         CallKind::Setsockopt(level, optname) => {

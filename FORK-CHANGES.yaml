@@ -664,7 +664,7 @@ files:
   - {"path": "rattle/compiler/backend/codegen/optimizing/passes/vector/README.md", "change": "edited", "why": "Say why a loop that may leave early on a test of loaded data, such as an overflow check, gets no lanes, and point to the RFC on readable bytes (#108)"}
   - {"path": "rattle/compiler/resolve/src/definitions.rt", "change": "edited", "why": "`Definitions::is_windows`: what `extern \"system\"` means depends on it (#886)"}
   - {"path": "rattle/library/third_party/rust/std/src/net/tcp.rt", "change": "edited", "why": "A `TcpListener` listens with the system's largest queue (`u32::MAX`, as `UnixListener` does), not 128: past 128 waiting clients the kernel dropped SYNs and clients waited a second for the retry"}
-  - {"path": "rattle/tests/library/net/BUILD.bazel", "change": "edited", "why": "The test `backlog`: a listener that is not accepting still takes in 300 clients over loopback"}
+  - {"path": "rattle/tests/library/net/BUILD.bazel", "change": "edited", "why": "The test `backlog`: a listener that is not accepting still takes in 300 clients over loopback. The test `no_room`: a receive with no room waits for a datagram"}
   - {"path": "rattle/tests/errors/foreign/blocks.rt", "change": "edited", "why": "`\"sysv64\"` stands where `\"system\"` was the refused ABI, since `\"system\"` is accepted now (#886)"}
   - {"path": "rattle/tests/runner/check.sh", "change": "edited", "why": "The location filter accepts a panic line that starts with `thread 'NAME' `"}
   - {"path": "rattle/library/core/src/str/parts/reverse.rt", "change": "edited", "why": "The `mod` line of the new file `reverse/other_ends.rt`: `next_back` for `RSplitTerminator` (#881)"}

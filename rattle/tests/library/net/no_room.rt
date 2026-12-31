@@ -1,0 +1,20 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A receive with no room waits for a datagram, as on Linux: with none sent, it times out.
+
+#![dialect(Rust)]
+
+use std::io::{self, ErrorKind};
+use std::net::UdpSocket;
+use std::time::Duration;
+
+fn main() -> io::Result<()> {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let error = socket.recv(&mut []).err().map(|error| error.kind());
+    assert!(error == Some(ErrorKind::WouldBlock));
+    let error = socket.recv_from(&mut []).err().map(|error| error.kind());
+    assert!(error == Some(ErrorKind::WouldBlock));
+    Ok(())
+}

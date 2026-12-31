@@ -636,7 +636,12 @@ fn measure_body<'a>(
         match stmt {
             Statement::WithStorage(_, ty, inner) => {
                 let around = opened.last().unwrap_or(env);
-                let (sz, al) = match around.resolve(ty).ok().and_then(|c| types.layout(c).ok()) {
+                // Not `and_then`: a closure that is dropped uncalled says nothing of the `types` that it borrows.
+                let layout = match around.resolve(ty) {
+                    Ok(c) => types.layout(c).ok(),
+                    Err(_) => None,
+                };
+                let (sz, al) = match layout {
                     Some(l) => (l.size(), l.align().max(8)),
                     None => (8, 8),
                 };

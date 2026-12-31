@@ -1,0 +1,26 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! How many bytes a socket has sent and the peer has not taken: `TIOCOUTQ` asks, as on Linux.
+
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+
+const TIOCOUTQ: u32 = 0x5411;
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    let _server = listener.accept()?;
+    client.set_nonblocking(true)?;
+    while client.write(&[0; 4096]).is_ok() {}
+
+    let mut count = [0; 4];
+    let answer = linux::ioctl_tiocoutq(client.as_raw_fd() as u32, TIOCOUTQ, &mut count);
+    assert!(answer == 0 && u32::from_le_bytes(count) > 0);
+    Ok(())
+}

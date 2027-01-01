@@ -986,7 +986,7 @@ fn emit_sockaddr_result(b: &mut CodeBuf, imp: u32, addr: u32, len: u32) {
     b.emit(ldr_uoff(Width::B32, X11, X11, 0));
     map_family(b, X10, X12, X11);
     b.emit(ldr_uoff(Width::B64, X13, SP, 1));
-    shorten_unnamed(b, X10, X12, X11, if imp == IMP_RECVFROM { 0 } else { 2 });
+    shorten_unix(b, X10, X12, X11, if imp == IMP_RECVFROM { 0 } else { 2 });
     b.emit(str_uoff(Width::B32, X11, X13, 0));
 
     b.bind(done);
@@ -1062,10 +1062,14 @@ fn map_family(b: &mut CodeBuf, addr: u32, room: u32, len: u32) {
 }
 
 /// Darwin gives a Unix socket with no name 16 bytes, where the path is zeros, and to Linux those are an abstract name.
-/// The registers hold what they hold for `map_family`, which has run, and `len` becomes the size that Linux gives. A
-/// room of less than 3 bytes doesn't show the path, so there the length stays. It uses X9.
-fn shorten_unnamed(b: &mut CodeBuf, addr: u32, room: u32, len: u32, unnamed: u32) {
+/// It gives a path the length that it was bound with, which may count zeros after it, and Linux's length ends after the
+/// first one. The registers hold what they hold for `map_family`, which has run, and `len` becomes the size that Linux
+/// gives. A room of less than 3 bytes doesn't show the path, and a path that has no zero within the room and the length
+/// stays as it is. It uses X9, X14 and X15.
+fn shorten_unix(b: &mut CodeBuf, addr: u32, room: u32, len: u32, unnamed: u32) {
     let done = b.new_label();
+    let named = b.new_label();
+    let next = b.new_label();
     b.emit(cmp_imm(room, 3));
     b.b_cond(Cond::Lo, done);
     b.emit(cmp_imm(len, 3));
@@ -1074,8 +1078,23 @@ fn shorten_unnamed(b: &mut CodeBuf, addr: u32, room: u32, len: u32, unnamed: u32
     b.emit(cmp_imm(X9, 1)); // AF_UNIX
     b.b_cond(Cond::Ne, done);
     b.emit(ldr_uoff(Width::B8, X9, addr, 2));
-    b.cbnz(X9, done);
+    b.cbnz(X9, named);
     b.emit(movz(len, unnamed, 0));
+    b.b(done);
+    // X14 is the address of the next byte, and X15 its index.
+    b.bind(named);
+    b.emit(add_imm(X14, addr, 3));
+    b.emit(movz(X15, 3, 0));
+    b.bind(next);
+    b.emit(cmp_reg(X15, room));
+    b.b_cond(Cond::Hs, done);
+    b.emit(cmp_reg(X15, len));
+    b.b_cond(Cond::Hs, done);
+    b.emit(ldr_uoff(Width::B8, X9, X14, 0));
+    b.emit(add_imm(X14, X14, 1));
+    b.emit(add_imm(X15, X15, 1));
+    b.cbnz(X9, next);
+    b.emit(mov_reg(len, X15));
     b.bind(done);
 }
 
@@ -2548,7 +2567,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(ldr_uoff(Width::B32, X11, X19, 2));
             b.cbz(X10, done);
             map_family(&mut b, X10, X20, X11);
-            shorten_unnamed(&mut b, X10, X20, X11, 0);
+            shorten_unix(&mut b, X10, X20, X11, 0);
             b.emit(str_uoff(Width::B32, X11, X19, 2));
             b.b(done);
             b.bind(refused);

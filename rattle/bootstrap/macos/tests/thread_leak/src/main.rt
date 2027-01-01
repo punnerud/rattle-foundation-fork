@@ -1,12 +1,13 @@
 #![targets("x86_64-linux")]
 
-//! A finished thread must give its stack back. The program starts and joins the number of threads
-//! that its first argument gives, in batches, prints `done`, and then waits for a line on its standard
-//! input, so that a script can measure its memory while it is still alive.
+//! A finished thread must give back its stack, and the memory that its heap mapped. The program starts and
+//! joins the number of threads that its first argument gives, in batches, prints `done`, and then waits for
+//! a line on its standard input, so that a script can measure its memory while it is still alive.
 
 use std::env;
 use std::io;
 use std::process::ExitCode;
+use std::sync::{Arc, Barrier};
 use std::thread;
 
 #[unconfined]
@@ -21,10 +22,18 @@ fn main() -> ExitCode {
     }
     let mut started: u64 = 0;
     while started < total {
+        let count = if total - started < 8 { total - started } else { 8 };
+        // Each waits for the others, so that no thread gets the heap's record of one that has ended.
+        let barrier = Arc::new(Barrier::new(count as usize));
         let mut batch = Vec::new();
         let mut index = 0;
-        while index < 8 && started < total {
-            batch.push(thread::spawn(move || { 7u64 }));
+        while index < count {
+            let barrier = barrier.clone();
+            batch.push(thread::spawn(move || {
+                let kept = Box::new(7u64);
+                barrier.wait();
+                *kept
+            }));
             started += 1;
             index += 1;
         }

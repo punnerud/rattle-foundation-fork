@@ -7,6 +7,13 @@ from native.Bool use eqb, ltb
 from std.Bool use cond
 from std.Path use ◌≡◌
 
+-- What `host::whole` rounds to. The proofs are about x86_64-linux, where nothing has to be rounded.
+abbrev pub page_grain : ℕ
+page_grain = 1
+
+abbrev pub whole_size : ℕ → ℕ
+whole_size n = (n + (page_grain - 1)) / page_grain * page_grain
+
 abbrev pub segment_size : ℕ
 segment_size = 2097152
 

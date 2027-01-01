@@ -2,17 +2,20 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The same three, for `vacant.rt` and what only it needs of `mapping.rt`.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use Lift, ThisTarget
 mod Vacant {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.core.specs.Lemmas.Steps.Fallible {𝓁} use asking_fallibly
-from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, nth_number, nth_pointer, only_starred
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use
+    and_scalar, nth_number, nth_pointer, only_starred, with_plain
+use Rattle.core.specs.Lemmas.Written
 use Rattle.heap.contracts {𝓁} as contracts
 use Rattle.heap.crate.contracts {𝓁} as private_contracts
 use Rattle.heap.crate.goals {𝓁} as goals
 from Rattle.heap.crate.proofs.Calling.Bodies {𝓁} use
     Body, Call, Here, Lists, Spec, a_pointer, a_size, any_in, any_out, arguments_read, before,
-    by_body, callee, calling, entered, giving, nothing_much, one_down, passing, starting_plain
+    by_body, callee, calling, entered, giving, giving_out, nothing_much, one_down, passing,
+    plain_out, starting_plain
 use Rattle.heap.crate.src
 use Rattle.heap.specs as specs
 from RattleAssertions.Assertion {𝓁} use Resources
@@ -31,7 +34,7 @@ from RattleSpecs.Proofs.SepScript {𝓁} use have, ◌>>=◌, ◌>>◌
 from RattleStatements.Goal {𝓁} use Budget
 from RattleStatements.Use {𝓁} use calls_function
 from std.List use List, [], ◌∷◌
-from std.Path use refl
+from std.Path use refl, subst, ◌≡◌
 
 mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
   abbrev pub mapping_fresh : (size : ℕ) → Spec
@@ -45,6 +48,18 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
       giving nothing_much
         [ (raw_pointer_type, ptr start), (usize_type, a_usize size) ]
         (specs.mapping start size) λ _. ftrue
+
+  abbrev pub host_whole : (size : ℕ) → Spec
+  host_whole size = record {
+    arguments = [
+      (usize_type, a_usize size),
+    ];
+    pre = ftrue;
+    result = usize_type;
+    Out = Unit;
+    value = λ _. a_usize (specs.whole_size size);
+    post = λ _. ftrue;
+  }
 
   abbrev pub vacant_take : (wanted : ℕ) → Spec
   vacant_take wanted =
@@ -119,6 +134,21 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
                     itself))
                 λ _. asking_fallibly refl B.wanted ⦃free = here.allocates⦄ tt)
           (any_out here.basics nothing_much)
+
+    pub to_host_whole :
+        Lists uses (calls_function contracts.host-whole-contract)
+        → (size : ℕ) → size ≤ 4194304
+        → Call B τ t (callee contracts.host-whole-contract) (host_whole size)
+    to_host_whole listed size small =
+        calling here contracts.host-whole-contract (record {}) listed
+          (passing tt (host_whole size)) (tt, refl) refl (one_down here)
+          (and_scalar here.basics _ (a_usize size) itself
+            ⨾ with_plain λ _. Written.asking_fallibly refl B.wanted ⦃free = here.allocates⦄ small)
+          λ v typed.
+            plain_out here.basics a_size
+              (λ result. Lift {0, 𝓁} (result ≡ specs.whole_size size)) typed
+              λ x is holds.
+                giving_out (host_whole size) tt (subst (λ n. v ≡ a_usize n) holds.lower is)
 
     pub to_vacant_take :
         Lists uses (calls_function contracts.vacant-take-contract)

@@ -17,6 +17,7 @@
 
 use super::{Local, free_delayed, free_page, free_recent, move_from_full};
 use crate::abandoned;
+use crate::host;
 use crate::lent;
 use crate::mapping;
 use crate::page::{self, Page};
@@ -49,7 +50,7 @@ pub unsafe fn end(local: *mut Local)
         mapping::unmap(
             shared::spare_heap(),
             local as *mut u8,
-            operations::size_of::<Local>(),
+            host::whole(operations::size_of::<Local>()),
         );
     }
 }

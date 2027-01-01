@@ -1,0 +1,137 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! How long the next datagram is, in a program that is proved. The contracts refuse MSG_TRUNC, which makes Linux
+//! answer that. Instead a receive with MSG_PEEK into room enough leaves the datagram there and answers its length.
+
+#![dialect(Rust)]
+
+use std::io::{self, IoSliceMut};
+use std::net::UdpSocket;
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
+
+/// MSG_PEEK.
+const PEEK: u32 = 2;
+
+/// MSG_TRUNC in an answer: the datagram is longer than the room.
+const CUT: usize = 0x20;
+
+/// More than a UDP datagram can hold.
+const FIRST_ROOM: usize = 65536;
+
+/// For the datagrams of a Unix socket that are longer.
+const MOST_ROOM: usize = 16 << 20;
+
+/// Receives the next datagram into `room` bytes and leaves it there. The answer is how many bytes arrived, and
+/// whether that is all of it.
+fn peek(socket: u32, room: usize) -> Option<(usize, bool)> {
+    let mut buffer = vec![0u8; room];
+    let mut list = [IoSliceMut::new(&mut buffer)];
+    match io::receive_message(socket, &mut list, &mut [], PEEK) {
+        Ok(got) => Some((got.count, got.flags & CUT == 0)),
+        Err(_) => None,
+    }
+}
+
+/// The length of the next datagram, if it is at most `MOST_ROOM`. It waits for one as a receive does.
+fn datagram_length(socket: u32) -> Option<usize> {
+    match peek(socket, FIRST_ROOM) {
+        Some((length, true)) => Some(length),
+        Some((_, false)) => match peek(socket, MOST_ROOM) {
+            Some((length, true)) => Some(length),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+/// Takes the next datagram whole.
+fn receive_whole(socket: u32) -> Option<Vec<u8>> {
+    let length = datagram_length(socket)?;
+    let mut buffer = vec![0u8; length];
+    let count = {
+        let mut list = [IoSliceMut::new(&mut buffer)];
+        match io::receive_message(socket, &mut list, &mut [], 0) {
+            Ok(got) => got.count,
+            Err(_) => return None,
+        }
+    };
+    buffer.truncate(count);
+    Some(buffer)
+}
+
+/// Takes the next datagram, which has more than 4 bytes, with room for 4 of them.
+fn takes_the_start(socket: u32) -> bool {
+    let mut start = [0; 4];
+    let is_cut = {
+        let mut list = [IoSliceMut::new(&mut start)];
+        match io::receive_message(socket, &mut list, &mut [], 0) {
+            Ok(got) => got.count == 4 && got.flags & CUT == CUT,
+            Err(_) => false,
+        }
+    };
+    is_cut && start == *b"0123"
+}
+
+fn main() -> io::Result<()> {
+    let wait = Some(Duration::from_secs(5));
+
+    let receiver = UdpSocket::bind("127.0.0.1:0")?;
+    receiver.set_read_timeout(wait)?;
+    let sender = UdpSocket::bind("127.0.0.1:0")?;
+    sender.connect(receiver.local_addr()?)?;
+    let socket = receiver.as_raw_fd() as u32;
+
+    // A Mac sends at most 9216 bytes in a UDP datagram unless it is told to send more.
+    assert!(sender.send(&vec![7u8; 9000])? == 9000);
+    assert!(datagram_length(socket) == Some(9000));
+    // Asking took nothing.
+    assert!(datagram_length(socket) == Some(9000));
+    assert!(receive_whole(socket) == Some(vec![7u8; 9000]));
+
+    assert!(sender.send(&[])? == 0);
+    assert!(sender.send(b"next")? == 4);
+    assert!(datagram_length(socket) == Some(0));
+    assert!(matches!(receive_whole(socket), Some(it) if it.is_empty()));
+    // That took the empty one.
+    assert!(datagram_length(socket) == Some(4));
+    assert!(matches!(receive_whole(socket), Some(it) if it.len() == 4));
+
+    // The length is still known when the room of the receive is too small for it.
+    assert!(sender.send(b"0123456789")? == 10);
+    assert!(datagram_length(socket) == Some(10));
+    assert!(takes_the_start(socket));
+
+    let (near, far) = UnixDatagram::pair()?;
+    far.set_read_timeout(wait)?;
+    let socket = far.as_raw_fd() as u32;
+
+    // A Mac sends at most 2048 bytes in a Unix datagram unless it is told to send more.
+    assert!(near.send(&vec![8u8; 2000])? == 2000);
+    assert!(datagram_length(socket) == Some(2000));
+    assert!(receive_whole(socket) == Some(vec![8u8; 2000]));
+
+    assert!(near.send(&[])? == 0);
+    assert!(near.send(b"next")? == 4);
+    assert!(datagram_length(socket) == Some(0));
+    assert!(matches!(receive_whole(socket), Some(it) if it.is_empty()));
+    assert!(datagram_length(socket) == Some(4));
+    assert!(matches!(receive_whole(socket), Some(it) if it.len() == 4));
+
+    assert!(near.send(b"0123456789")? == 10);
+    assert!(datagram_length(socket) == Some(10));
+    assert!(takes_the_start(socket));
+
+    // Longer than 64 KiB, which needs room in both sockets: 200 000 to send and 1 000 000 to receive, for
+    // SOL_SOCKET's SO_SNDBUF and SO_RCVBUF.
+    assert!(linux::setsockopt_sndbuf(near.as_raw_fd() as u32, 1, 7, Some(&[0x40, 0x0D, 0x03, 0]), 4) == 0);
+    assert!(linux::setsockopt_rcvbuf(socket, 1, 8, Some(&[0x40, 0x42, 0x0F, 0]), 4) == 0);
+    assert!(near.send(&vec![9u8; 100_000])? == 100_000);
+    assert!(peek(socket, FIRST_ROOM) == Some((FIRST_ROOM, false)));
+    assert!(datagram_length(socket) == Some(100_000));
+    assert!(receive_whole(socket) == Some(vec![9u8; 100_000]));
+    Ok(())
+}

@@ -1,0 +1,71 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `sendmsg` and `recvmsg` with no bytes to move, as on Linux: a list of no buffers sends an empty datagram, and a
+//! receive with no room waits for a datagram and takes it.
+
+#![dialect(Rust)]
+
+use std::io::{self, IoSliceMut, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::time::Duration;
+
+const NO_WAIT: u32 = 0x40;
+
+const CUT: usize = 0x20;
+
+/// EAGAIN.
+const NOTHING_THERE: u16 = 11;
+
+fn main() -> io::Result<()> {
+    let (near, far) = UnixDatagram::pair()?;
+    far.set_read_timeout(Some(Duration::from_millis(300)))?;
+    let socket = far.as_raw_fd() as u32;
+
+    // Nothing there: both wait until the timeout.
+    let mut none: [IoSliceMut<'_>; 0] = [];
+    let answer = io::receive_message(socket, &mut none, &mut [], 0);
+    assert!(matches!(answer, Err(error) if error.0 == NOTHING_THERE));
+    let mut empty: [u8; 0] = [];
+    let mut list = [IoSliceMut::new(&mut empty)];
+    let answer = io::receive_message(socket, &mut list, &mut [], 0);
+    assert!(matches!(answer, Err(error) if error.0 == NOTHING_THERE));
+
+    // No buffers send a datagram of no bytes.
+    assert!(matches!(io::send_message(near.as_raw_fd() as u32, &[], &[], 0), Ok(0)));
+    let mut byte = [7; 1];
+    assert!(far.recv(&mut byte)? == 0);
+
+    // No buffers take a datagram, and say that it was cut.
+    near.send(b"x")?;
+    let answer = io::receive_message(socket, &mut none, &mut [], 0);
+    assert!(matches!(answer, Ok(it) if it.count == 0 && it.flags == CUT));
+    let answer = io::receive_message(socket, &mut none, &mut [], NO_WAIT);
+    assert!(matches!(answer, Err(error) if error.0 == NOTHING_THERE));
+
+    // So do buffers of no bytes, and the byte of the datagram is written nowhere.
+    near.send(b"y")?;
+    let mut first: [u8; 0] = [];
+    let mut second: [u8; 0] = [];
+    let mut two = [IoSliceMut::new(&mut first), IoSliceMut::new(&mut second)];
+    let answer = io::receive_message(socket, &mut two, &mut [], 0);
+    assert!(matches!(answer, Ok(it) if it.count == 0 && it.flags == CUT));
+    let answer = io::receive_message(socket, &mut none, &mut [], NO_WAIT);
+    assert!(matches!(answer, Err(error) if error.0 == NOTHING_THERE));
+
+    // A datagram of no bytes is not cut.
+    near.send(b"")?;
+    let answer = io::receive_message(socket, &mut none, &mut [], 0);
+    assert!(matches!(answer, Ok(it) if it.count == 0 && it.flags == 0));
+
+    // A stream with bytes there keeps them.
+    let (mut writer, mut reader) = UnixStream::pair()?;
+    writer.write_all(b"abc")?;
+    let answer = io::receive_message(reader.as_raw_fd() as u32, &mut none, &mut [], NO_WAIT);
+    assert!(matches!(answer, Ok(it) if it.count == 0 && it.flags == 0));
+    assert!(matches!(io::send_message(writer.as_raw_fd() as u32, &[], &[], 0), Ok(0)));
+    let mut rest = [0; 8];
+    assert!(reader.read(&mut rest)? == 3);
+    Ok(())
+}

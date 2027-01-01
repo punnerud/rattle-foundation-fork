@@ -2590,6 +2590,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             // The two headers agree up to the control message's size, which is a u64 on Linux and a u32 on
             // Darwin, with the flags after it. A control message itself has another form, so none is sent.
             let refused = b.new_label();
+            let has_list = b.new_label();
             let done = b.new_label();
             b.emit(sub_imm(SP, SP, 208));
             b.emit(stp_off(FP, LR, SP, 24));
@@ -2607,6 +2608,14 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(stp_off(X3, X4, SP, 16));
             b.emit(add_imm(X1, SP, 128));
             cap_buffers(&mut b, X5, X6);
+            // Linux sends a list of no buffers, and Darwin says EMSGSIZE. So it gets one empty buffer, in the 16
+            // bytes below the saved FP. Nothing has moved SP here: only a list that has buffers is copied.
+            b.cbnz(X6, has_list);
+            b.emit(str_uoff(Width::B64, XZR, SP, 22));
+            b.emit(str_uoff(Width::B64, XZR, SP, 23));
+            b.emit(add_imm(X5, SP, 176));
+            b.emit(movz(X6, 1, 0));
+            b.bind(has_list);
             b.emit(stp_off(X5, X6, X1, 2));
             b.call_import(IMP_SENDMSG);
             check_posix_error(&mut b);
@@ -2621,6 +2630,13 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
         }
         CallKind::Recvmsg => {
             let refused = b.new_label();
+            let look = b.new_label();
+            let no_room = b.new_label();
+            let one_empty = b.new_label();
+            let own_buffer = b.new_label();
+            let as_given = b.new_label();
+            let not_cut = b.new_label();
+            let answered = b.new_label();
             let done = b.new_label();
             enter(&mut b);
             b.emit(mov_reg(X19, X1));
@@ -2630,11 +2646,70 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             map_message_flags(&mut b, X2);
             // The header has another list only during the call, since Linux leaves the program's there.
             b.emit(ldp_off(X21, X22, X19, 2));
+            // Where the buffers hold no bytes, Darwin's recvmsg of a datagram socket answers 0 at once, where
+            // Linux waits for a datagram (or says EAGAIN) and takes it. And Darwin says EMSGSIZE for a list of no
+            // buffers, which Linux takes.
+            b.emit(cmp_imm(X22, MOST_BUFFERS));
+            b.b_cond(Cond::Hi, as_given); // Darwin refuses it.
+            b.emit(mov_reg(X9, X21));
+            b.emit(mov_reg(X10, X22));
+            b.bind(look);
+            b.cbz(X10, no_room);
+            b.emit(ldr_uoff(Width::B64, X11, X9, 1));
+            b.cbnz(X11, as_given);
+            b.emit(add_imm(X9, X9, 16));
+            b.emit(sub_imm(X10, X10, 1));
+            b.b(look);
+            b.bind(no_room);
+            // The socket's type at 0, its size at 8, then the descriptor and the flags.
+            b.emit(sub_imm(SP, SP, 32));
+            b.emit(stp_off(X0, X2, SP, 2));
+            b.emit(str_uoff(Width::B64, XZR, SP, 0));
+            b.emit(movz(X9, 4, 0));
+            b.emit(str_uoff(Width::B64, X9, SP, 1));
+            b.emit(movz(X1, 0xffff, 0)); // SOL_SOCKET
+            b.emit(movz(X2, 0x1008, 0)); // SO_TYPE
+            b.emit(mov_sp(X3, SP));
+            b.emit(add_imm(X4, SP, 8));
+            b.call_import(IMP_GETSOCKOPT); // It leaves the type 0 for what is not a socket.
+            b.emit(ldr_uoff(Width::B64, X9, SP, 0));
+            b.emit(ldp_off(X0, X2, SP, 2));
+            b.emit(add_imm(SP, SP, 32));
+            b.emit(mov_reg(X1, X19));
+            b.emit(movz(X4, 1, 0));
+            b.emit(cmp_imm(X9, 1)); // SOCK_STREAM
+            b.b_cond(Cond::Hi, own_buffer); // a datagram socket: a byte of room, which is not counted
+            b.cbz(X22, one_empty);
+            b.b(as_given);
+            b.bind(one_empty);
+            b.emit(movz(X4, 0, 0));
+            // One buffer of our own, of X4 bytes: the list at 0, and its byte at 16.
+            b.bind(own_buffer);
+            b.emit(sub_imm(SP, SP, 32));
+            b.emit(add_imm(X3, SP, 16));
+            b.emit(stp_off(X3, X4, SP, 0));
+            b.emit(mov_sp(X3, SP));
+            b.emit(movz(X4, 1, 0));
+            b.emit(stp_off(X3, X4, X19, 2));
+            b.call_import(IMP_RECVMSG);
+            b.emit(add_imm(SP, SP, 32));
+            // The byte is more than the caller's room: answer 0, and say that the datagram was cut.
+            b.emit(cmp_imm(X0, 0));
+            b.b_cond(Cond::Le, not_cut);
+            b.emit(ldr_uoff(Width::B32, X9, X19, 11));
+            b.emit(movz(X10, 0x10, 0)); // Darwin's MSG_TRUNC
+            b.emit(orr_reg(X9, X9, X10));
+            b.emit(str_uoff(Width::B32, X9, X19, 11));
+            b.emit(movz(X0, 0, 0));
+            b.bind(not_cut);
+            b.b(answered);
+            b.bind(as_given);
             b.emit(mov_reg(X3, X21));
             b.emit(mov_reg(X4, X22));
             cap_buffers(&mut b, X3, X4);
             b.emit(stp_off(X3, X4, X19, 2));
             b.call_import(IMP_RECVMSG);
+            b.bind(answered);
             b.emit(stp_off(X21, X22, X19, 2));
             check_posix_error(&mut b);
             b.emit(cmp_imm(X0, 0));

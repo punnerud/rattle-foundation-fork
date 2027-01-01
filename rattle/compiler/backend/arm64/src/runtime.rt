@@ -1262,15 +1262,24 @@ fn answer_no_bytes(b: &mut CodeBuf, slot: u32, done: usize) {
     b.bind(some);
 }
 
-/// Darwin refuses a list of no buffers, and Linux still looks at the descriptor and the offset. So a call with an
-/// offset gets one empty buffer of our own. Afterwards the caller takes SP from FP.
-fn give_empty_buffer(b: &mut CodeBuf) {
+/// Darwin refuses a list of no buffers, and Linux still looks at the descriptor and the offset. So where X2 is 0, the
+/// call at `slot` gets one empty buffer of our own, and this branches to `done` with Darwin's answer. Only EISDIR
+/// becomes 0: Darwin says it to a read of a folder also with no room, and Linux doesn't for a list of no buffers.
+/// FP and LR must be saved, and the caller takes SP from FP.
+#[partial]
+fn answer_no_buffers_at(b: &mut CodeBuf, slot: u32, done: usize) {
     let some = b.new_label();
     b.cbnz(X2, some);
     b.emit(sub_imm(SP, SP, 16));
     b.emit(stp_off(XZR, XZR, SP, 0));
     b.emit(mov_sp(X1, SP));
     b.emit(movz(X2, 1, 0));
+    b.call_import(slot);
+    check_posix_error(b);
+    b.emit(cmn_imm(X0, 21)); // -21 (-EISDIR)
+    b.b_cond(Cond::Ne, done);
+    b.emit(movz(X0, 0, 0));
+    b.b(done);
     b.bind(some);
 }
 
@@ -1378,7 +1387,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             if slot == IMP_READV || slot == IMP_WRITEV {
                 answer_no_bytes(&mut b, slot, done);
             } else {
-                give_empty_buffer(&mut b);
+                answer_no_buffers_at(&mut b, slot, done);
             }
             cap_buffers(&mut b, X1, X2);
             b.call_import(slot);
@@ -2564,7 +2573,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(uxt(Width::B32, X2, X2));
             b.emit(cmn_imm(X3, 1));
             b.b_cond(Cond::Eq, at_position);
-            give_empty_buffer(&mut b);
+            answer_no_buffers_at(&mut b, positioned, done);
             cap_buffers(&mut b, X1, X2);
             b.call_import(positioned);
             check_posix_error(&mut b);

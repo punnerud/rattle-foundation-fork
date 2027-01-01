@@ -77,6 +77,11 @@ fn main() -> io::Result<()> {
     assert!(matches!(io::read_vectored(socket, &mut none), Ok(0)));
     assert!(matches!(io::write_vectored(socket, &nothing), Ok(0)));
 
+    // Darwin says EISDIR to a read of a folder also with no room, which a list of no buffers doesn't on Linux.
+    let directory = folder.as_raw_fd() as u32;
+    assert!(matches!(io::read_vectored_at(directory, &mut none, 0), Ok(0)));
+    assert!(matches!(io::read_vectored_with(directory, &mut none, 0, 0), Ok(0)));
+
     // A socket has no position, and a file open for reading can't be written.
     let answer = io::read_vectored_at(socket, &mut none, 0);
     assert!(matches!(answer, Err(error) if error.0 == NO_POSITION));

@@ -201,7 +201,8 @@ mod _ ⦃D : Declarations⦄ where
         × (segment_size % (struct_shape segment_layouts).align ≡ 0)
         × IsSoundIn local_order local_fields local_layouts
         × (leb heads_shape.size size_limit ≡ true)
-        × (4096 % (shape_in local_order local_layouts).align ≡ 0)
+        × ((4096 % (shape_in local_order local_layouts).align ≡ 0)
+          × (leb (shape_in local_order local_layouts).size 4194304 ≡ true))
         × IsSound recent_fields recent_layouts
         × (leb (array_shape pointer 65).size size_limit ≡ true)
         × (leb (array_shape usize 65).size size_limit ≡ true)
@@ -222,14 +223,14 @@ checks D bits32 most e =
     let four : 4 ≡ min 4 D.target.int_max_align = omega in
     subst (Checks ⦃D = record D { target = record D.target { pointer_size = bits32 } }⦄)
       (λ i. (sym e i, four i))
-      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
-        refl, refl)
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, (refl, refl), refl, refl, refl, refl,
+        refl, refl, refl)
 checks D bits64 most e =
     let eight : 8 ≡ min 8 D.target.int_max_align = omega in
     subst (Checks ⦃D = record D { target = record D.target { pointer_size = bits64 } }⦄)
       (λ i. (sym e i, eight i))
-      (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
-        refl, refl)
+      (refl, refl, refl, refl, refl, refl, refl, refl, refl, (refl, refl), refl, refl, refl, refl,
+        refl, refl, refl)
 
 one_more : {A B : Type 0} (f : A → Option B) (x : A) {y : B} (xs : List A) {ys : List B}
     → f x ≡ some y
@@ -368,7 +369,7 @@ mod _ ⦃D : Declarations⦄ where
       → 3 ≤ D.limits.max_type_depth
       → word_bytes D.target ≤ D.target.int_max_align
       → D.target.pointer_align ≡ word_bytes D.target
-      → 4096 % type_align LocalType ≡ 0
+      → (4096 % type_align LocalType ≡ 0) × type_size LocalType ≤ 4194304
   local_aligned declared has_recent has_lent has_run deep most e =
       let good : Checks alignments = checks D D.target.pointer_size most e in
       let spare = D.limits.max_type_depth - 3 in
@@ -416,4 +417,6 @@ mod _ ⦃D : Declarations⦄ where
                             one_more f LentType (after 9) lent_laid
                               (one_more f RunType (after 10) run_laid refl))))))))))
             good.7 in
-      subst (λ (l : Layout). 4096 % l.align ≡ 0) (sym (layout_is LocalType _ found)) good.9
+      subst (λ (l : Layout). (4096 % l.align ≡ 0) × l.size ≤ 4194304)
+        (sym (layout_is LocalType _ found))
+        (good.9.0, (native.Bool.leb-eq-true_iff _ _).0 good.9.1)

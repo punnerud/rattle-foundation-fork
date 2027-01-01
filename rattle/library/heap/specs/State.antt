@@ -4,7 +4,7 @@
 -- What one heap owns, and what all heaps share.
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.heap.specs.Basics use
-    IsIn, below, cells_from, each, has_pointer, has_size, if_null, token
+    IsIn, below, cells_from, each, has_pointer, has_size, if_null, token, unused_bytes
 from Rattle.heap.specs.Counter use counter
 from Rattle.heap.specs.Layout use HasLink, Page, header_of, page_at
 from Rattle.heap.specs.Lent use lent, run
@@ -16,7 +16,7 @@ from Rattle.heap.specs.Pages use
 from Rattle.heap.specs.Queue use queue
 from Rattle.heap.specs.Recent use recent
 from Rattle.heap.specs.Segments use Entry, loose, page_in, segment, unstacked, used_pages
-from Rattle.heap.specs.Sizes use FitsSegment, bin_size, full
+from Rattle.heap.specs.Sizes use FitsSegment, bin_size, full, whole_size
 from Rattle.heap.specs.Stack use lent_stack, stack
 from Rattle.heap.specs.Vacant use shared_spares, spare_segment
 use Rattle.heap.types as types
@@ -38,10 +38,11 @@ use RattleOwnership.Stage
 from RattleOwnership.Values use
     IsPlace, bool_of, field_pointer, pointer_of, raw_pointer_type, type_size
 from RattleSpecs.Thread use fstage_keys
+from RattleTriples.Locations use offset_by
 from RattleSpecs.Threads use fthread_cell
 from native.Bool use eqb
 from native.List use length
-from std.Bool use cond, true
+from std.Bool use cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use none
@@ -154,7 +155,7 @@ mod _ ⦃D : Declarations⦄ where
       ⋆ each members λ e. segment e ⋆ unstacked e.segment
 
   abbrev pub local_mapped : ℕ
-  local_mapped = type_size LocalType
+  local_mapped = whole_size (type_size LocalType)
 
   abbrev pub IsMapped : Local → Type 0
   IsMapped H =
@@ -166,7 +167,9 @@ mod _ ⦃D : Declarations⦄ where
       fatom (has_allocation pages (local_at H) local_mapped)
       ⋆ fatom (has_remainder LocalType whole (local_at H) 0)
       ⋆ fatom (has_remainder (array_of raw_pointer_type 98) whole (local_field H 0) 0)
-      ⋆ lent_stack delayed_block [ H.atom ] (local_field H 3))
+      ⋆ lent_stack delayed_block [ H.atom ] (local_field H 3)
+      ⋆ unused_bytes false (offset_by (local_at H) (type_size LocalType))
+          (local_mapped - type_size LocalType))
 
   abbrev pub countdown {𝓁} : Local → Formula {𝓁}
   countdown H =

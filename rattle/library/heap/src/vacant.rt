@@ -7,6 +7,7 @@
 //! So a program that builds and drops the same amount over and over stops asking the host, and one that drops
 //! its data once gives the memory back. Those that go unused for a while are given up again.
 
+use crate::host;
 use crate::mapping;
 use crate::queue::{self, Link};
 use crate::segment::{self, Segment};
@@ -231,10 +232,11 @@ fn map(wanted: usize) -> *mut Segment
         }
 
         // The host may be offering a gap that is too small, so this fills it meanwhile.
-        let filler = mapping::fresh(EXTENT);
+        let extent = host::whole(EXTENT);
+        let filler = mapping::fresh(extent);
         let segment = map_aligned(wanted);
         if operations::addr(filler) != 0 {
-            mapping::release(filler, EXTENT);
+            mapping::release(filler, extent);
         }
         if operations::addr(segment) != 0 {
             return segment;

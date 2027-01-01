@@ -77,6 +77,9 @@ unsafe impl Allocator for Heap {
     }
 }
 
+/// The most that a mapping is longer by than its block needs, beside whole units, on any target.
+const MOST_EXTRA: usize = 4096;
+
 /// A smaller block of a usual alignment isn't mapped with the size of a huge page, which would ask for one.
 const LEAST_DECLINING: usize = 3 * MAPPING_UNIT - DECLINING;
 
@@ -268,7 +271,7 @@ fn map_aligned(size: usize, align: usize, extra: usize) -> *mut u8
     requires { specs.IsAlignment align × extra ≤ 4096 }
     ensures* { specs.alloc.mapped result size align }
 {
-    let most = !0 - HEADER - SEGMENT - DECLINING;
+    let most = !0 - HEADER - SEGMENT - MOST_EXTRA;
     if align > most || size > most - align {
         return 0 as *mut u8;
     }

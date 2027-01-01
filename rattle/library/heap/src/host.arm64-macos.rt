@@ -6,3 +6,15 @@
 /// macOS has no huge pages to decline. Its own pages are 16 KiB, and `unmap_pages` leaves one mapped that a mapping
 /// only partly fills, so here every mapping of a large block is whole units.
 pub const DECLINING: usize = 0;
+
+/// macOS has pages of 16 KiB, and `unmap_pages` leaves one mapped that a mapping only partly fills.
+const PAGE: usize = 16384;
+
+/// What to ask the host for when `size` bytes are needed: whole pages. The same number is what has to be unmapped.
+#[inline]
+pub fn whole(size: usize) -> usize
+    requires { size ≤ 4194304 }
+    ensures { result ≡ specs.whole_size size }
+{
+    (size + (PAGE - 1)) / PAGE * PAGE
+}

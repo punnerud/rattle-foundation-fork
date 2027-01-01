@@ -11,8 +11,8 @@ use Rattle.heap.crate.goals {𝓁} as goals
 from Rattle.heap.crate.proofs.Calling.Bodies {𝓁} use atomic_host, call, leave
 from Rattle.heap.crate.proofs.Calling.Calls {𝓁} use to_segment_of, to_shared_spare_segment
 from Rattle.heap.crate.proofs.Calling.Vacant {𝓁} use
-    in_vacant_give_up, in_vacant_map, in_vacant_map_aligned, in_vacant_settle, to_mapping_fresh,
-    to_mapping_release, to_vacant_map_aligned, to_vacant_settle
+    in_vacant_give_up, in_vacant_map, in_vacant_map_aligned, in_vacant_settle, to_host_whole,
+    to_mapping_fresh, to_mapping_release, to_vacant_map_aligned, to_vacant_settle
 from Rattle.heap.crate.proofs.Laws.Basics {𝓁} use cond_in, cond_out, made_in
 from Rattle.heap.crate.proofs.Laws.Division {𝓁} use usize_remainder
 from Rattle.heap.crate.proofs.Laws.Unused {𝓁} use as_used
@@ -20,7 +20,7 @@ from Rattle.heap.crate.proofs.Mapping {𝓁} use or_nothing, swaps
 from Rattle.heap.crate.proofs.Segment.Mapping {𝓁} use cut_mapping, mend_mapping, vacant_out
 from Rattle.heap.specs.Layout use IsSegment, Segment, SegmentType, header_of
 from Rattle.heap.specs.Mapping {𝓁} use new_mapping
-from Rattle.heap.specs.Sizes use extent, segment_size
+from Rattle.heap.specs.Sizes use extent, segment_size, whole_size
 from Rattle.heap.specs.Stack use passing
 from Rattle.heap.specs.Vacant use maybe_vacant, some_vacant
 from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌, ◌⊢◌
@@ -115,7 +115,9 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
       leave _ [ "first" ] refl aligned refl
           (cond_out false ftrue (some_vacant aligned) grind ⨾ made_in aligned _ grind)
     past_copies refl
-    filler ← call (to_mapping_fresh here refl extent) [] "filler" refl itself
+    rounded ← call (to_host_whole here refl extent (grind)) [] "extent" refl itself
+    past_copies refl
+    filler ← call (to_mapping_fresh here refl (whole_size extent)) [] "filler" refl itself
     second ← call (to_vacant_map_aligned here refl wanted known fits) [] "second" refl itself
     past_copies refl
     assigning refl
@@ -124,8 +126,9 @@ mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
       _ ← branching refl λ not_null. do
         past_copies refl
         _ ←
-            call (to_mapping_release here refl filler extent) [ "filler" ] "_" refl
-              (cond_out false ftrue (new_mapping filler extent) grind ⨾ as_used filler extent)
+            call (to_mapping_release here refl filler (whole_size extent)) [ "filler" ] "_" refl
+              (cond_out false ftrue (new_mapping filler (whole_size extent)) grind
+                ⨾ as_used filler (whole_size extent))
         arriving tt [] refl itself itself tt
       arriving tt [] refl itself itself tt
     past_copies refl

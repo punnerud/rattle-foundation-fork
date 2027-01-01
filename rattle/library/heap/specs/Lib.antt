@@ -57,7 +57,7 @@ pub from Rattle.heap.specs.Segments use
     parked, queued, segment, unmapped, unused, used_pages, with_status
 pub from Rattle.heap.specs.Sizes use
     FitsSegment, Holds, IsBinFor, IsBlockSize, IsNatural, IsSmallestBin,
-    bin_size, full, max_size, segment_size
+    bin_size, full, max_size, segment_size, whole_size
 pub use Rattle.heap.specs.Slots as slots
 pub from Rattle.heap.specs.Stack use Block, entries, entry_above, pile, stack
 pub from Rattle.heap.specs.State use

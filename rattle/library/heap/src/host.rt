@@ -1,0 +1,7 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What depends on the target.
+
+/// A mapping that is longer than whole units by this declines huge pages. New zeros may be touched here and there.
+pub const DECLINING: usize = 4096;

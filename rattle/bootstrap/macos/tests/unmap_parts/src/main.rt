@@ -1,0 +1,49 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unmaps parts of a mapping, and reads what is left. macOS's pages are 16 KiB, and the language's are 4 KiB.
+//! It ends with 42 if what it kept is as it was.
+
+use core::operations::{addr, load, map_pages, store, unmap_pages, with_addr};
+
+const PART: usize = 4096;
+
+/// A pointer to this byte of the mapping.
+unsafe fn at(start: *mut u8, offset: usize) -> *mut u8 {
+    unsafe { with_addr(start, addr(start) + offset) }
+}
+
+fn main() -> u8 {
+    unsafe {
+        let start = map_pages(12 * PART);
+        if addr(start) == 0 {
+            return 1;
+        }
+        let low = at(start, PART);
+        let high = at(start, 9 * PART);
+        store(low, 19);
+        store(high, 23);
+
+        // The first 4 KiB, which shares its page with `low`.
+        unmap_pages(start, PART);
+        if load(low as *const u8) != 19 {
+            return 2;
+        }
+
+        // A start inside a part unmaps nothing, as on Linux.
+        unmap_pages(at(start, 4 * PART + 1), 8 * PART);
+        if load(high as *const u8) != 23 {
+            return 3;
+        }
+
+        // From `low`'s page to `high`'s, with one whole page of 16 KiB between.
+        unmap_pages(at(start, 2 * PART), 7 * PART);
+        if load(low as *const u8) != 19 {
+            return 4;
+        }
+        if load(high as *const u8) != 23 {
+            return 5;
+        }
+        42
+    }
+}

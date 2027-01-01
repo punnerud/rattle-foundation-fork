@@ -184,11 +184,29 @@ pub fn emit_map_pages() -> CodeBuf {
     b
 }
 
+/// The language counts pages of 4 KiB, and lets a program unmap any of them. macOS has pages of 16 KiB, and `munmap`
+/// takes each one that its range touches, also where that is memory the program still uses. So this unmaps only the
+/// pages that lie whole in the range, which ends at the next 4 KiB as on Linux. The others stay mapped. A start that
+/// is not a multiple of 4 KiB unmaps nothing, as on Linux.
 pub fn emit_unmap_pages() -> CodeBuf {
     let mut b = CodeBuf::new();
     let done = b.new_label();
     b.emit(cmp_imm(X1, 0));
     b.b_cond(Cond::Eq, done);
+    b.emit(lsl_imm(X9, X0, 52));
+    b.cbnz(X9, done);
+    // X10: where the last whole page ends. X11: where the first one starts.
+    b.emit(add_reg(X10, X0, X1));
+    b.emit(add_imm(X10, X10, 4095));
+    b.load_imm(X9, 16383);
+    b.emit(add_reg(X11, X0, X9));
+    b.load_imm(X9, !16383u64);
+    b.emit(and_reg(X10, X10, X9));
+    b.emit(and_reg(X11, X11, X9));
+    b.emit(cmp_reg(X11, X10));
+    b.b_cond(Cond::Hs, done);
+    b.emit(mov_reg(X0, X11));
+    b.emit(sub_reg(X1, X10, X11));
     b.emit(stp_pre(FP, LR, SP, -2));
     b.emit(mov_sp(FP, SP));
     b.call_import(IMP_MUNMAP);
@@ -4179,7 +4197,13 @@ pub fn emit_thread_end(destroy_locals: Option<ItemKey>, is_linux: bool) -> CodeB
     b.load_item_addr(X0, rt_key(MARKER_LOCALS_START), 0);
     b.emit(add_reg(X0, X0, TLS_REG));
     b.load_item_offset(X1, rt_key(MARKER_LOCALS_SIZE), 0);
-    b.call_item(rt_key(RT_UNMAP_PAGES));
+    if is_linux {
+        b.call_item(rt_key(RT_UNMAP_PAGES));
+    } else {
+        // This is the whole mapping, so its last page goes too. `RT_UNMAP_PAGES` would keep a page that it only
+        // partly fills.
+        b.call_import(IMP_MUNMAP);
+    }
 
     b.emit(ldp_off(BASE_REG, LIMIT_REG, SP, 4));
     b.emit(ldp_off(X19, TLS_REG, SP, 2));

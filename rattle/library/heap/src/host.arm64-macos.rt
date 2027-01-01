@@ -1,0 +1,8 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What depends on the target.
+
+/// macOS has no huge pages to decline. Its own pages are 16 KiB, and `unmap_pages` leaves one mapped that a mapping
+/// only partly fills, so here every mapping of a large block is whole units.
+pub const DECLINING: usize = 0;

@@ -2098,6 +2098,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(add_imm(SP, SP, 32));
             b.emit(RET);
         }
+        CallKind::Unsent => emit_unsent(&mut b),
         CallKind::TerminalSettings => {
             // Darwin's settings have another form and need more room than Linux's. They go to the stack, and
             // the caller's buffer stays as it is: only the answer says whether this is a terminal.
@@ -2753,6 +2754,35 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
     }
     b.resolve_labels();
     b
+}
+
+/// A socket answers by `getsockopt` with SO_NWRITE. What isn't a socket gets Darwin's TIOCOUTQ, which a terminal has.
+#[partial]
+fn emit_unsent(b: &mut CodeBuf) {
+    let done = b.new_label();
+    // The variadic argument at SP, the descriptor at 8, the size of the answer at 16 and the frame at 32.
+    b.emit(sub_imm(SP, SP, 48));
+    b.emit(stp_off(FP, LR, SP, 4));
+    b.emit(str_uoff(Width::B64, X2, SP, 0));
+    b.emit(str_uoff(Width::B64, X0, SP, 1));
+    b.emit(movz(X9, 4, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 2));
+    b.emit(mov_reg(X3, X2));
+    b.emit(movz(X1, 0xffff, 0)); // SOL_SOCKET
+    b.emit(movz(X2, 0x1024, 0)); // SO_NWRITE
+    b.emit(add_imm(X4, SP, 16));
+    b.call_import(IMP_GETSOCKOPT);
+    check_int_error(b);
+    b.emit(cmn_imm(X0, 88)); // ENOTSOCK, as Linux numbers it
+    b.b_cond(Cond::Ne, done);
+    b.emit(ldr_uoff(Width::B64, X0, SP, 1));
+    b.load_imm(X1, 0x4004_7473); // TIOCOUTQ
+    b.call_import(IMP_IOCTL);
+    check_int_error(b);
+    b.bind(done);
+    b.emit(ldp_off(FP, LR, SP, 4));
+    b.emit(add_imm(SP, SP, 48));
+    b.emit(RET);
 }
 
 /// Linux's `fsync` returns when the disk has the data for good. Darwin's leaves it in the disk's cache, and `F_FULLFSYNC`

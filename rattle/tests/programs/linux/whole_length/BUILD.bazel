@@ -1,0 +1,13 @@
+# Copyright 2026 Rattle Foundation contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# The interpreter has no sockets. The program is not proved: the contracts of `os::linux` refuse MSG_TRUNC, whose
+# answer can be more than the buffer holds.
+program_test(
+    name = "whole_length",
+    interpret = False,
+    proved = False,
+    deps = ["//library/std"],
+)

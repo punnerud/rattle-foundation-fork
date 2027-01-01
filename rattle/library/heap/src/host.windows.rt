@@ -1,0 +1,19 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What depends on the target.
+
+pub const DECLINING: usize = 4096;
+
+/// The host rounds a mapping up to its pages and unmaps all of them, so nothing has to be rounded here: a page
+/// of one byte says that.
+const PAGE: usize = 1;
+
+/// What to ask the host for when `size` bytes are needed: whole pages. The same number is what has to be unmapped.
+#[inline]
+pub fn whole(size: usize) -> usize
+    requires { size ≤ 4194304 }
+    ensures { result ≡ specs.whole_size size }
+{
+    (size + (PAGE - 1)) / PAGE * PAGE
+}

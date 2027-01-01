@@ -89,3 +89,11 @@ alloc-usual_align = record {
     | inr more ↦ subst Claim (sym more.value-is) (it.requires, mod_self it.args.align)
   ];
 }
+
+pub host-whole : needs.host-whole-needs
+host-whole = record {
+  returns = λ it. grind;
+  overflow_sub-result = λ it. grind;
+  overflow_add-result = λ it. grind;
+  overflow_mul-result = λ it. grind;
+}

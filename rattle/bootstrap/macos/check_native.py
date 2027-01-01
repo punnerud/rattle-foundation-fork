@@ -142,6 +142,23 @@ def check_remainder(compiler, folder, args):
     print(f'remainder {args[0]} OK', flush=True)
 
 
+def check_unmap_parts(compiler, folder, args):
+    """Unmapping part of a mapping leaves the memory beside it, with the real library."""
+    lib = TESTS.parents[2] / 'library'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    binary = folder / 'unmap_parts'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+            '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
+            *(f'{name}={lib}/{name}/src/lib.rt{uses}' for name, uses in crates.items()),
+            f'app={TESTS}/unmap_parts/src/main.rt,core,os,std'], cwd=folder, check=True, timeout=90)
+    run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+    if run.returncode != 42:
+        raise SystemExit(f'unmap_parts {args}: exit={run.returncode}, {run.stderr!r}')
+    print(f'unmap_parts {args[0]} OK', flush=True)
+
+
 def check_spawn_failure(compiler, folder, args):
     """A thread that can't get its own thread locals doesn't start, with the real library."""
     lib = TESTS.parents[2] / 'library'
@@ -174,6 +191,23 @@ def check_extremes(compiler, folder, args):
         if run.returncode != 55:
             raise SystemExit(f'extremes {name} {args}: check {run.returncode} failed, {run.stderr!r}')
     print(f'extremes {args[0]} OK', flush=True)
+
+
+def check_remap_parts(compiler, folder, args):
+    """Remapping part of a mapping leaves the memory beside it, with the real library."""
+    lib = TESTS.parents[2] / 'library'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    binary = folder / 'remap_parts'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+            '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
+            *(f'{name}={lib}/{name}/src/lib.rt{uses}' for name, uses in crates.items()),
+            f'app={TESTS}/remap_parts/src/main.rt,core,os,std'], cwd=folder, check=True, timeout=90)
+    run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+    if run.returncode != 42:
+        raise SystemExit(f'remap_parts {args}: exit={run.returncode}, {run.stderr!r}')
+    print(f'remap_parts {args[0]} OK', flush=True)
 
 
 def check_sockets(compiler, folder, args):
@@ -254,7 +288,7 @@ def check_thread_stack(compiler, folder, args):
 
 
 def check_thread_leak(compiler, folder, args):
-    """A thread that has ended gives its stack back: `vmmap` shows no stack region for it."""
+    """A thread that has ended gives back its stack and its heap's record: `vmmap` shows no region for them."""
     lib = TESTS.parents[2] / 'library'
     crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
               'alloc': ',core,global', 'heap': ',core,os,access,alloc',
@@ -283,7 +317,11 @@ def check_thread_leak(compiler, folder, args):
     # Without the fix there is one region for every thread that has run (about 3000 here).
     if regions > 100:
         raise SystemExit(f'thread_leak {args}: {regions} stack regions are left after {threads} threads')
-    print(f'thread_leak {args[0]} OK ({regions} stack regions)', flush=True)
+    # A heap's record takes a page of 16 KiB, so 3000 threads that left theirs would show over 30 MB.
+    footprint = next(line.split()[-1] for line in summary.splitlines() if line.startswith('Physical footprint:'))
+    if not footprint.endswith('K') and not (footprint.endswith('M') and float(footprint[:-1]) < 10):
+        raise SystemExit(f'thread_leak {args}: {footprint} are in use after {threads} threads')
+    print(f'thread_leak {args[0]} OK ({regions} stack regions, {footprint})', flush=True)
 
 
 def check_callbacks(compiler, folder, args):
@@ -718,7 +756,9 @@ def main():
             check(compiler, Path(temp), 'registers', args, 0, b'')
             check_current_exe(compiler, Path(temp), args)
             check_remainder(compiler, Path(temp), args)
+            check_unmap_parts(compiler, Path(temp), args)
             check_spawn_failure(compiler, Path(temp), args)
+            check_remap_parts(compiler, Path(temp), args)
             check_sockets(compiler, Path(temp), args)
             check_syscall_verify(compiler, Path(temp), args)
             check_time_verify(compiler, Path(temp), args)

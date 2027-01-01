@@ -184,11 +184,29 @@ pub fn emit_map_pages() -> CodeBuf {
     b
 }
 
+/// The language counts pages of 4 KiB, and lets a program unmap any of them. macOS has pages of 16 KiB, and `munmap`
+/// takes each one that its range touches, also where that is memory the program still uses. So this unmaps only the
+/// pages that lie whole in the range, which ends at the next 4 KiB as on Linux. The others stay mapped. A start that
+/// is not a multiple of 4 KiB unmaps nothing, as on Linux.
 pub fn emit_unmap_pages() -> CodeBuf {
     let mut b = CodeBuf::new();
     let done = b.new_label();
     b.emit(cmp_imm(X1, 0));
     b.b_cond(Cond::Eq, done);
+    b.emit(lsl_imm(X9, X0, 52));
+    b.cbnz(X9, done);
+    // X10: where the last whole page ends. X11: where the first one starts.
+    b.emit(add_reg(X10, X0, X1));
+    b.emit(add_imm(X10, X10, 4095));
+    b.load_imm(X9, 16383);
+    b.emit(add_reg(X11, X0, X9));
+    b.load_imm(X9, !16383u64);
+    b.emit(and_reg(X10, X10, X9));
+    b.emit(and_reg(X11, X11, X9));
+    b.emit(cmp_reg(X11, X10));
+    b.b_cond(Cond::Hs, done);
+    b.emit(mov_reg(X0, X11));
+    b.emit(sub_reg(X1, X10, X11));
     b.emit(stp_pre(FP, LR, SP, -2));
     b.emit(mov_sp(FP, SP));
     b.call_import(IMP_MUNMAP);
@@ -199,10 +217,15 @@ pub fn emit_unmap_pages() -> CodeBuf {
     b
 }
 
+/// Maps anew, copies, and then gives the old range back. `munmap` takes each page of 16 KiB that its range touches,
+/// and the program may remap any of the language's pages of 4 KiB. So of the old range, which ends at the next 4 KiB
+/// as on Linux, only the pages that lie whole in it are unmapped, and the others stay mapped. A start that is not a
+/// multiple of 4 KiB gives null and changes nothing, as on Linux.
 pub fn emit_remap_pages() -> CodeBuf {
     let mut b = CodeBuf::new();
     let fail = b.new_label();
     let done = b.new_label();
+    let kept = b.new_label();
     b.emit(stp_pre(FP, LR, SP, -6));
     b.emit(stp_off(X19, X20, SP, 2));
     b.emit(stp_off(X21, X22, SP, 4));
@@ -210,6 +233,8 @@ pub fn emit_remap_pages() -> CodeBuf {
     b.emit(mov_reg(X19, X0)); // old_addr
     b.emit(mov_reg(X20, X1)); // old_size
     b.emit(mov_reg(X21, X2)); // new_size
+    b.emit(lsl_imm(X9, X19, 52));
+    b.cbnz(X9, fail);
     b.emit(cmp_imm(X20, 0));
     b.b_cond(Cond::Eq, fail);
     b.emit(cmp_reg(X20, X21));
@@ -231,9 +256,20 @@ pub fn emit_remap_pages() -> CodeBuf {
     b.emit(mov_reg(X12, X20));
     b.emit_memcpy_up(X10, X11, X12);
 
-    b.emit(mov_reg(X0, X19));
-    b.emit(mov_reg(X1, X20));
+    // X10: where the last whole page of the old range ends. X11: where the first one starts.
+    b.emit(add_reg(X10, X19, X20));
+    b.emit(add_imm(X10, X10, 4095));
+    b.load_imm(X9, 16383);
+    b.emit(add_reg(X11, X19, X9));
+    b.load_imm(X9, !16383u64);
+    b.emit(and_reg(X10, X10, X9));
+    b.emit(and_reg(X11, X11, X9));
+    b.emit(cmp_reg(X11, X10));
+    b.b_cond(Cond::Hs, kept);
+    b.emit(mov_reg(X0, X11));
+    b.emit(sub_reg(X1, X10, X11));
     b.call_import(IMP_MUNMAP);
+    b.bind(kept);
     b.emit(mov_reg(X0, X22));
     b.b(done);
 
@@ -969,7 +1005,11 @@ fn emit_sockaddr_result(b: &mut CodeBuf, imp: u32, addr: u32, len: u32) {
     b.bind(sized);
     b.emit(str_uoff(Width::B64, X9, SP, 2));
 
-    b.call_import(imp);
+    if imp == IMP_RECVFROM {
+        call_recvfrom(b);
+    } else {
+        b.call_import(imp);
+    }
     // `recvfrom` gives a `ssize_t`; `accept`, `getsockname` and `getpeername` give an `int`.
     if imp == IMP_RECVFROM {
         check_posix_error(b);
@@ -995,10 +1035,14 @@ fn emit_sockaddr_result(b: &mut CodeBuf, imp: u32, addr: u32, len: u32) {
 }
 
 /// Darwin's receive with no room answers 0 at once if no datagram has come, and Linux's waits for one, or says
-/// EAGAIN. So such a receive from a datagram socket gets a byte of room here, which `end_receive` doesn't count. It
-/// takes the arguments of `recvfrom` and keeps them, saves FP and LR, and leaves SP 80 bytes lower: the arguments,
-/// then the socket's type at 48, then the byte of room at 56.
+/// EAGAIN. So such a receive from a datagram socket gets a byte of room here, which `end_receive` doesn't count. And
+/// Darwin ignores MSG_TRUNC, with which Linux answers a datagram's whole length: for that, X6 becomes 1, and
+/// `call_recvfrom` receives another way. It takes the arguments of `recvfrom` and keeps them, saves FP and LR, and
+/// leaves SP 80 bytes lower: the arguments, then at 48 the socket's type if its answer is to be cut to the caller's
+/// room, then at 56 the byte of room, or X6.
 fn begin_receive(b: &mut CodeBuf) {
+    let ask = b.new_label();
+    let roomless = b.new_label();
     let ready = b.new_label();
     b.emit(sub_imm(SP, SP, 80));
     b.emit(stp_off(FP, LR, SP, 8));
@@ -1006,7 +1050,13 @@ fn begin_receive(b: &mut CodeBuf) {
     b.emit(stp_off(X2, X3, SP, 2));
     b.emit(stp_off(X4, X5, SP, 4));
     b.emit(str_uoff(Width::B64, XZR, SP, 6));
-    b.cbnz(X2, ready);
+    b.emit(str_uoff(Width::B64, XZR, SP, 7));
+    b.cbz(X2, ask);
+    b.emit(lsr_imm(X9, X3, 5)); // Linux's MSG_TRUNC, 0x20
+    b.emit(movz(X10, 1, 0));
+    b.emit(and_reg(X9, X9, X10));
+    b.cbz(X9, ready);
+    b.bind(ask);
     b.emit(movz(X9, 4, 0));
     b.emit(str_uoff(Width::B64, X9, SP, 7)); // the size of the type
     b.emit(movz(X1, 0xffff, 0)); // SOL_SOCKET
@@ -1014,11 +1064,23 @@ fn begin_receive(b: &mut CodeBuf) {
     b.emit(add_imm(X3, SP, 48));
     b.emit(add_imm(X4, SP, 56));
     b.call_import(IMP_GETSOCKOPT);
+    b.emit(str_uoff(Width::B64, XZR, SP, 7)); // the size of the type has been there
     b.emit(sxt(Width::B32, X0, X0));
     b.cbnz(X0, ready); // not a socket
     b.emit(ldr_uoff(Width::B64, X9, SP, 6));
     b.emit(cmp_imm(X9, 1)); // SOCK_STREAM
     b.b_cond(Cond::Ls, ready);
+    b.emit(ldr_uoff(Width::B64, X9, SP, 3)); // the flags as the program gave them
+    b.emit(lsr_imm(X9, X9, 5));
+    b.emit(movz(X10, 1, 0));
+    b.emit(and_reg(X9, X9, X10));
+    b.cbz(X9, roomless);
+    b.emit(str_uoff(Width::B64, XZR, SP, 6)); // the answer is not cut
+    b.emit(movz(X9, 1, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 7));
+    b.b(ready);
+    // Only a receive with no room comes here.
+    b.bind(roomless);
     b.emit(add_imm(X9, SP, 56));
     b.emit(str_uoff(Width::B64, X9, SP, 1));
     b.emit(movz(X9, 1, 0));
@@ -1027,6 +1089,82 @@ fn begin_receive(b: &mut CodeBuf) {
     b.emit(ldp_off(X0, X1, SP, 0));
     b.emit(ldp_off(X2, X3, SP, 2));
     b.emit(ldp_off(X4, X5, SP, 4));
+    b.emit(ldr_uoff(Width::B64, X6, SP, 7));
+}
+
+/// Calls `recvfrom`, whose arguments are in X0 to X5. With X6 not 0, it receives with `recvmsg` from a datagram
+/// socket, whose caller asked for MSG_TRUNC: the buffers are the caller's and one from `mmap` that makes the room up
+/// to 64 KiB, so what Darwin answers is the datagram's whole length, if that is not more. The caller's buffer gets no
+/// more than its room. X0 answers as `recvfrom` does, with -1 and `errno` for an error. FP and LR must be saved.
+fn call_recvfrom(b: &mut CodeBuf) {
+    let plain = b.new_label();
+    let no_length = b.new_label();
+    let received = b.new_label();
+    let failed = b.new_label();
+    let done = b.new_label();
+    b.cbz(X6, plain);
+    // The arguments at 0, a `struct msghdr` at 48 and its two buffers at 96.
+    b.emit(sub_imm(SP, SP, 128));
+    b.emit(stp_off(X0, X1, SP, 0));
+    b.emit(stp_off(X2, X3, SP, 2));
+    b.emit(stp_off(X4, X5, SP, 4));
+    b.emit(movz(X0, 0, 0));
+    b.emit(movz(X1, 1, 1));      // 64 KiB
+    b.emit(movz(X2, 3, 0));      // PROT_READ | PROT_WRITE
+    b.emit(movz(X3, 0x1002, 0)); // MAP_PRIVATE | MAP_ANON
+    b.emit(movn(X4, 0, 0));      // fd = -1
+    b.emit(movz(X5, 0, 0));
+    b.call_import(IMP_MMAP);
+    b.emit(cmn_imm(X0, 1));
+    b.b_cond(Cond::Eq, failed);
+    b.emit(str_uoff(Width::B64, X0, SP, 14)); // the second buffer
+    // 64 KiB less the caller's room, or nothing.
+    b.emit(ldr_uoff(Width::B64, X10, SP, 2));
+    b.emit(movz(X9, 1, 1));
+    b.emit(sub_reg(X11, X9, X10));
+    b.emit(cmp_reg(X10, X9));
+    b.emit(csel(X11, X11, XZR, Cond::Lo));
+    b.emit(str_uoff(Width::B64, X11, SP, 15));
+    b.emit(ldr_uoff(Width::B64, X9, SP, 1));
+    b.emit(str_uoff(Width::B64, X9, SP, 12)); // the caller's buffer
+    b.emit(str_uoff(Width::B64, X10, SP, 13));
+    b.emit(ldr_uoff(Width::B64, X9, SP, 4));
+    b.emit(str_uoff(Width::B64, X9, SP, 6)); // msg_name
+    b.emit(movz(X9, 0, 0));
+    b.emit(ldr_uoff(Width::B64, X10, SP, 5));
+    b.cbz(X10, no_length);
+    b.emit(ldr_uoff(Width::B32, X9, X10, 0));
+    b.bind(no_length);
+    b.emit(str_uoff(Width::B64, X9, SP, 7)); // msg_namelen
+    b.emit(add_imm(X9, SP, 96));
+    b.emit(str_uoff(Width::B64, X9, SP, 8)); // msg_iov
+    b.emit(movz(X9, 2, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 9)); // msg_iovlen
+    b.emit(str_uoff(Width::B64, XZR, SP, 10)); // msg_control
+    b.emit(str_uoff(Width::B64, XZR, SP, 11)); // msg_controllen and msg_flags
+    b.emit(ldr_uoff(Width::B64, X0, SP, 0));
+    b.emit(add_imm(X1, SP, 48));
+    b.emit(ldr_uoff(Width::B64, X2, SP, 3));
+    b.call_import(IMP_RECVMSG);
+    b.emit(str_uoff(Width::B64, X0, SP, 0));
+    b.emit(cmp_imm(X0, 0));
+    b.b_cond(Cond::Lt, received);
+    b.emit(ldr_uoff(Width::B64, X10, SP, 5));
+    b.cbz(X10, received);
+    b.emit(ldr_uoff(Width::B32, X9, SP, 14)); // msg_namelen, at 56
+    b.emit(str_uoff(Width::B32, X9, X10, 0));
+    b.bind(received);
+    // A `munmap` that succeeds leaves `errno` as it is.
+    b.emit(ldr_uoff(Width::B64, X0, SP, 14));
+    b.emit(movz(X1, 1, 1));
+    b.call_import(IMP_MUNMAP);
+    b.emit(ldr_uoff(Width::B64, X0, SP, 0));
+    b.bind(failed); // X0 is -1 here when `mmap` failed.
+    b.emit(add_imm(SP, SP, 128));
+    b.b(done);
+    b.bind(plain);
+    b.call_import(IMP_RECVFROM);
+    b.bind(done);
 }
 
 /// Answers 0 for the byte of room that `begin_receive` gave, and takes its frame away. It uses X9.
@@ -1771,6 +1909,20 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(ldp_post(FP, LR, SP, 2));
             b.emit(RET);
         }
+        CallKind::Nanosleep => {
+            // Linux answers a null time to sleep with EFAULT. It must not reach libc, which reads it.
+            let fault = b.new_label();
+            b.cbz(X0, fault);
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(IMP_NANOSLEEP);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(fault);
+            b.emit(movn(X0, 13, 0)); // -14 (-EFAULT)
+            b.emit(RET);
+        }
         CallKind::Wait4 => {
             // WNOHANG 1 and WUNTRACED 2 are the same. Linux's other options, and what the child used, are not.
             let refused = b.new_label();
@@ -2079,35 +2231,52 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(RET);
         }
         CallKind::Getrandom => {
-            let no_clamp = b.new_label();
-            let on_err = b.new_label();
-            let done = b.new_label();
+            // getentropy gives at most 256 bytes a call and Linux fills the whole buffer, so this asks until it is
+            // full. One call gives at most 0x1ffffff bytes on Linux. X19 is the buffer, X20 its size, X21 what is
+            // done and X22 the part that is asked for.
             let refused = b.new_label();
+            let fits = b.new_label();
+            let next = b.new_label();
+            let small = b.new_label();
+            let failed = b.new_label();
+            let done = b.new_label();
             // GRND_NONBLOCK is 1, GRND_RANDOM 2 and GRND_INSECURE 4, and Linux refuses the last two together. So
             // 5 is the largest that it takes. None changes what getentropy has to give.
             b.emit(uxt(Width::B32, X2, X2));
             b.emit(cmp_imm(X2, 5));
             b.b_cond(Cond::Hi, refused);
-            b.emit(stp_pre(FP, LR, SP, -4));
-            b.emit(stp_off(X19, X20, SP, 2));
-            b.emit(mov_sp(FP, SP));
-            b.emit(cmp_imm(X1, 256));
-            b.b_cond(Cond::Ls, no_clamp);
-            b.emit(movz(X1, 256, 0));
-            b.bind(no_clamp);
-            b.emit(mov_reg(X19, X1));
+            enter(&mut b);
+            b.emit(mov_reg(X19, X0));
+            b.emit(mov_reg(X20, X1));
+            b.load_imm(X9, 0x01FF_FFFF);
+            b.emit(cmp_reg(X20, X9));
+            b.b_cond(Cond::Ls, fits);
+            b.emit(mov_reg(X20, X9));
+            b.bind(fits);
+            b.emit(movz(X21, 0, 0));
+            b.bind(next);
+            b.emit(cmp_reg(X21, X20));
+            b.b_cond(Cond::Hs, done);
+            b.emit(sub_reg(X22, X20, X21));
+            b.emit(cmp_imm(X22, 256));
+            b.b_cond(Cond::Ls, small);
+            b.emit(movz(X22, 256, 0));
+            b.bind(small);
+            b.emit(add_reg(X0, X19, X21));
+            b.emit(mov_reg(X1, X22));
             b.call_import(IMP_GETENTROPY);
             b.emit(sxt(Width::B32, X0, X0));
-            b.emit(cmp_imm(X0, 0));
-            b.b_cond(Cond::Ne, on_err);
-            b.emit(mov_reg(X0, X19));
-            b.b(done);
-            b.bind(on_err);
+            b.cbnz(X0, failed);
+            b.emit(add_reg(X21, X21, X22));
+            b.b(next);
+            // As on Linux, an error after some bytes gives their number.
+            b.bind(failed);
+            b.cbnz(X21, done);
             check_posix_error(&mut b);
+            b.emit(mov_reg(X21, X0));
             b.bind(done);
-            b.emit(ldp_off(X19, X20, SP, 2));
-            b.emit(ldp_post(FP, LR, SP, 4));
-            b.emit(RET);
+            b.emit(mov_reg(X0, X21));
+            leave(&mut b);
             b.bind(refused);
             b.emit(movn(X0, 21, 0)); // -22 (-EINVAL)
             b.emit(RET);
@@ -2924,7 +3093,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             map_message_flags(&mut b, X3);
             b.emit(movz(X4, 0, 0));
             b.emit(movz(X5, 0, 0));
-            b.call_import(IMP_RECVFROM);
+            call_recvfrom(&mut b);
             check_posix_error(&mut b);
             end_receive(&mut b);
             b.emit(RET);
@@ -4345,7 +4514,13 @@ pub fn emit_thread_end(destroy_locals: Option<ItemKey>, is_linux: bool) -> CodeB
     b.load_item_addr(X0, rt_key(MARKER_LOCALS_START), 0);
     b.emit(add_reg(X0, X0, TLS_REG));
     b.load_item_offset(X1, rt_key(MARKER_LOCALS_SIZE), 0);
-    b.call_item(rt_key(RT_UNMAP_PAGES));
+    if is_linux {
+        b.call_item(rt_key(RT_UNMAP_PAGES));
+    } else {
+        // This is the whole mapping, so its last page goes too. `RT_UNMAP_PAGES` would keep a page that it only
+        // partly fills.
+        b.call_import(IMP_MUNMAP);
+    }
 
     b.emit(ldp_off(BASE_REG, LIMIT_REG, SP, 4));
     b.emit(ldp_off(X19, TLS_REG, SP, 2));

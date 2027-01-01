@@ -9,8 +9,10 @@
 
 `select` asks Bazel (`bazel query`, nothing is built) for the test targets that the changed paths reach. The
 paths-to-packages part is tools/proofs/reach.py, which has no Bazel in it. The targets are then split in two kinds,
-run in this order: `tests` (what `bazel test //...` runs) and `proofs` (the members of `//compiler:proved`, the
-compiler's own proofs, and the proofs of the stack workspaces). Each kind is cut into shards by measured time
+run in this order: `tests` (the tests that `bazel test //...` runs) and `proofs` (the members of `//compiler:proved`, the
+compiler's own proofs, the proved crates that no test proves, the tests of a program with
+`loopback`, which are `manual` and so are named here, and the proofs of the stack workspaces).
+Each kind is cut into shards by measured time
 (`bazel_timings.json`; a target that was never timed gets a default, never zero), at most MAX_SHARDS of
 SHARD_SECONDS each. What does not fit is listed as NOT RUN in the summary and left to the nightly run: a shard
 that would outlast its time limit is a worse answer than a plain list of what was left out.
@@ -43,6 +45,9 @@ SHARD_SECONDS = 1800          # one shard should take about this long on a 4-CPU
 MAX_SHARDS = {"tests": 6, "proofs": 6}
 # Seconds per target when nothing was measured: a proof checks a whole library, a test runs one program.
 DEFAULT_SECONDS = {"tests": 30.0, "proofs": 120.0}
+# A crate that no test proves (`reach.UNTESTED_CRATES`), when it has no time of its own: most are small, and a shard builds the
+# libraries below them once. Measured: 564 of them with their libraries took 21 minutes on 6 CPUs.
+CRATE_SECONDS = 15.0
 VERDICTS = "//compiler:verdicts"
 # A verdict (a target of the rule `_verdict_test`, or what `reach.built_not_tested` returns: `//compiler:verdicts`) whose dependencies
 # reach at least this share of all the packages that the proofs of the selection reach "needs the proofs of the whole compiler": it
@@ -65,6 +70,8 @@ BAZEL_FLAGS = ["--jobs=4", "--local_resources=cpu=4", "--local_resources=memory=
                "--noshow_progress", "--curses=no"]
 BUILD_FLAGS = ["--define", "checked=off", "--keep_going"]
 TEST_FLAGS = ["--define", "checked=off", "--keep_going", "--flaky_test_attempts=2", "--test_output=errors"]
+
+NO_TESTS = 4        # Bazel's status when the build passed and no target was a test
 
 
 def lockfile_flag(cwd):
@@ -225,6 +232,11 @@ def heavy_targets(graph_text, labels, share=HEAVY_SHARE, candidates=None):
     return sorted(l for l, n in sizes.items() if l in pool and whole and n >= share * whole and n >= HEAVY_MIN_PACKAGES), sizes, whole
 
 
+def programs_of(run_tests):
+    """The programs of `program_test`s: the test of NAME is NAME_test."""
+    return {l.removesuffix("_test") for l in run_tests}
+
+
 # Both listings use -z: without it git quotes a path with a non-ASCII byte ("a/\\303\\251"), which is then in no workspace.
 def changed_paths(root, base, head):
     done = subprocess.run(["git", "diff", "--name-only", "-z", "--no-renames", base, head], cwd=root, capture_output=True,
@@ -268,6 +280,7 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
     for path, why in unread_by_all + plan.left_out:
         notes.append(f"{path}: {why}")
     tests, proofs, left, heavy, closures = [], [], [], [], {}
+    untested = []
     for ws in plan.workspaces:
         reach_q, all_q = reach.selection_queries(plan, ws)
         if reach_q is None:
@@ -276,12 +289,22 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
         try:
             everything_set, errs = query(all_q, cwd, bazel)
             errors += [f"{ws}: {e}" for e in errs]
-            labels = (query(reach_q, cwd, bazel)[0] & everything_set) if reach_q != all_q else everything_set
+            reached = None if reach_q == all_q else query(reach_q, cwd, bazel)[0]  # None: all
+            labels = everything_set if reached is None else reached & everything_set
             if ws == reach.RATTLE:
                 proved, _ = query("tests(//compiler:proved)", cwd, bazel)
-                tests += [(ws, l) for l in labels if l not in proved]
+                crates, errs = query(reach.UNTESTED_CRATES, cwd, bazel)
+                errors += [f"{ws}: {e}" for e in errs]
+                tests += [(ws, l) for l in labels if l not in proved and l not in crates]
                 mine = sorted({l for l in labels if l in proved} | set(reach.built_not_tested(plan, ws)))
-                proofs += [(ws, l) for l in mine]
+                loopback, errs = query(reach.LOOPBACK_TESTS, cwd, bazel)
+                errors += [f"{ws}: {e}" for e in errs]
+                run = loopback if reached is None else loopback & reached
+                # With the proofs: their shards get the libraries from one job. The test proves its
+                # program, so that one is not named.
+                rest = sorted((labels & crates) - set(mine) - programs_of(run)) + sorted(run)
+                untested += rest
+                proofs += [(ws, l) for l in mine + rest]
                 if mine:
                     verdicts, _ = query('kind("_verdict_test rule", set(' + " ".join(mine) + "))", cwd, bazel)
                     candidates = set(verdicts) | set(reach.built_not_tested(plan, ws))
@@ -294,7 +317,7 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
                 proofs += [(ws, l) for l in labels]
         except RuntimeError as e:
             errors.append(str(e))
-    return {"tests": tests, "proofs": proofs, "heavy": heavy, "notes": notes, "errors": errors, "reason": reason or "",
+    return {"tests": tests, "proofs": proofs, "untested": untested, "heavy": heavy, "notes": notes, "errors": errors, "reason": reason or "", "all": bool(everything),
             "workspaces": {w: sorted(plan.packages[w]) for w in plan.workspaces}, "full": dict(plan.full)}
 
 
@@ -308,8 +331,11 @@ def split(selection, timings=None, budget=SHARD_SECONDS, cap=None, shard_limit=S
     """Cuts a selection into shards. -> the file that `run` reads. The proofs that need the whole compiler's proofs
     (`selection["heavy"]`) are one shard of their own, first, with a limit of its own."""
     timings = timings if timings is not None else load_timings()
+    small = {l.lstrip("/"): CRATE_SECONDS for l in selection.get("untested", [])}
+    timings = {**timings, "targets": {**small, **timings.get("targets", {})}}
     out = {"tests": [], "proofs": [], "not_run": [], "notes": selection["notes"], "errors": selection["errors"],
-           "reason": selection["reason"], "full": selection["full"], "shard_limit": shard_limit}
+           "reason": selection["reason"], "full": selection["full"], "shard_limit": shard_limit,
+           "all": selection.get("all", False)}
     heavy = set(selection.get("heavy", []))
     for kind in ("tests", "proofs"):
         items = [i for i in selection[kind] if i not in heavy]
@@ -346,7 +372,10 @@ def render(shards_file):
     for ws, why in sorted(shards_file.get("full", {}).items()):
         out += [f"- `{ws}`: all of it, because {why}"]
     if n:
-        out += ["", f"**NOT RUN here: {len(n)} target(s)** did not fit the shards of one pull request. The nightly run takes them.", "",
+        later = ("This is a full run, so nothing takes them later: proofs shard 1 ends red. Raise --max-shards."
+                 if shards_file.get("all") else "The nightly run takes them.")
+        where = "this run" if shards_file.get("all") else "one pull request"
+        out += ["", f"**NOT RUN here: {len(n)} target(s)** did not fit the shards of {where}. {later}", "",
                 "<details><summary>the targets that were left out</summary>", "", *[f"- `{x}`" for x in n[:200]]]
         out += ([f"- and {len(n) - 200} more"] if len(n) > 200 else []) + ["", "</details>"]
     for s in heavy:
@@ -414,9 +443,15 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
     below `floor` GB after a package, `bazel clean` gives the outputs back before the next one (the next package builds
     what it needs again). The result is the first failing status, and every package runs either way."""
     group = shards_file[kind]
+    # A full run (by hand or by night) is the last to ask for what did not fit: red, after this shard has run what it holds.
+    lost = 0
+    if kind == "proofs" and index == 1 and shards_file.get("all") and shards_file.get("not_run"):
+        lost = 1
+        print(f"NOT RUN: {len(shards_file['not_run'])} target(s) of this full run did not fit the shards, and nothing takes them later: "
+              + ", ".join(shards_file["not_run"][:20]))
     if not group:
         print(f"no {kind} target is reached by this change: nothing to run (that is the answer, not a skipped job)")
-        return 0
+        return lost
     if not 1 <= index <= len(group):
         print(f"shard {index} of {len(group)} does not exist: the matrix and the shards file disagree")
         return 1
@@ -452,7 +487,12 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
         verb = ["test", *TEST_FLAGS] if s["ws"] == "rattle" else ["build", *BUILD_FLAGS]
         bep = tmp / f"bep-{kind}-{index}-{n}.json"
         seen.append(bep)
-        rc = runner([bazel, *verb, *BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"], cwd=cwd)
+        common = [*BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"]
+        rc = runner([bazel, *verb, *common], cwd=cwd)
+        if rc == NO_TESTS and kind == "proofs" and verb[0] == "test":
+            # A proof target can be a library or a filegroup, whose proofs run when it is built. The build gives the answer.
+            print("these proof targets hold no test: bazel build decides")
+            rc = runner([bazel, "build", *BUILD_FLAGS, *common], cwd=cwd)
         status = status or rc
         left = free(cwd if cwd.exists() else ".")
         # the written size per package is what tools/ci/bazel_timings.json and docs/ci.md should be refreshed from
@@ -462,7 +502,7 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
             runner([bazel, "clean"], cwd=cwd)
     if timer:
         timer.cancel()
-    return status
+    return status or lost
 
 
 def main(argv):

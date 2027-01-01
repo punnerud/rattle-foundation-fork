@@ -156,8 +156,8 @@ cannot be built by it: `rattle-compiler` then tries the seed, and if that fails 
 For a public repository a standard Linux runner has 4 CPUs, 16 GB of memory and a disk that the documentation puts at 14 GB (the runner of the night of 23 December had 145 GB, 89 GB of it free, and 108 GB free after the cleaning below), a job may run 6 hours, 20 jobs run at
 once on the free plan, a matrix has at most 256 entries, and the cache holds 10 GB (entries unused for 7 days are dropped)
 (GitHub's runner and limits pages, 22 December 2026). The full Bazel run needs 12 CPUs, 100 GB of disk and about 135 minutes on
-12 CPUs (`rattle/README.md`). So: the targets a pull request reaches are cut into at most 16 shards of about 45 minutes of
-work (`--budget 2700 --max-shards 16` in `ci.yml`) for the tests and 16 for the proofs; the night cuts shards of four hours, at most ten; what does not fit is listed in the summary as `NOT RUN here` and left to the nightly
+12 CPUs (`rattle/README.md`). So: the targets a pull request reaches are cut into at most 26 shards of about 45 minutes of
+work (`--budget 2700 --max-shards 26` in `ci.yml`) for the tests and 26 for the proofs; the night cuts shards of 90 minutes, at most sixteen; what does not fit is listed in the summary as `NOT RUN here` and left to the nightly
 run (`tools/ci/bazel_select.py`, timings in `tools/ci/bazel_timings.json`). Nothing is dropped without being named.
 
 ### Proofs within the disk of a runner

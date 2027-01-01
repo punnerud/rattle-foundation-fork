@@ -175,6 +175,12 @@ CONTROLS = [
     (CI + "plan.py", "        if why:\n            self.docs = True\n            return self.note(path, \"rattle, \" + why)\n", "",
      "test_plan", ("test_a_new_folder_with_no_build_file_under_rattle_selects_no_bazel_target",
                    "test_the_target_of_a_link_and_a_file_of_a_deleted_package_are_selected")),
+    # A `loopback` test is `manual`: only the selection names it.
+    (CI + "bazel_select.py",
+     "sorted((labels & crates) - set(mine) - programs_of(run)) + sorted(run)",
+     "sorted((labels & crates) - set(mine))",
+     "test_bazel_select",
+     "test_a_reached_loopback_test_runs_and_proves_its_program"),
     (CI + "bazel_select.py", "            changed.remove(path)\n", "            pass\n",
      "test_bazel_select", "test_a_new_folder_with_no_build_file_reaches_nothing_and_says_so"),
     # --- stack_scope.py
@@ -205,6 +211,15 @@ CONTROLS = [
     # The night runs the controls of a list of crates, not of every crate.
     (".github/workflows/nightly.yml", '        run: python3 -B stack/controls.py --shard "$PART/$PARTS"\n', '        run: python3 -B stack/controls.py --shard "$PART/$PARTS" log\n',
      "test_stack_scope", "test_the_night_runs_every_planted_bug_of_stack"),
+    # --- a full run drops what does not fit its shards: the caps of ci.yml and of the night, and the red shard that says so
+    (".github/workflows/ci.yml", "--budget 2700 --max-shards 26", "--budget 2700 --max-shards 18",
+     "test_bazel_select.FullRun", "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night"),
+    (".github/workflows/nightly.yml", "--budget 5400 --max-shards 16 ", "--budget 5400 --max-shards 10 ",
+     "test_bazel_select.FullRun", "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night"),
+    (CI + "bazel_select.py", "    return status or lost\n", "    return status\n",
+     "test_bazel_select.FullRun", "test_a_target_left_out_of_a_full_run_makes_the_first_proof_shard_red_after_it_has_run"),
+    (CI + "bazel_select.py", '"all": bool(everything),', '"all": False,',
+     "test_bazel_select.FullRun", "test_select_all_says_that_it_is_a_full_run_and_the_summary_says_that_nothing_takes_the_rest"),
     # The report of the night does not wait for the planted bugs.
     (".github/workflows/nightly.yml", "proofs, stack-plan, stack-controls, lean]", "proofs, lean]",
      "test_stack_scope", "test_a_red_part_makes_the_night_red"),
@@ -355,7 +370,17 @@ CONTROLS = [
      "test_workflow_rules", "test_every_cache_entry_is_restored_from_the_path_it_is_saved_from"),
     # bazel test is used for a workspace that holds no test.
     (CI + "bazel_select.py", "    if own is not None:\n        return float(own)\n", "",
-     "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard")),
+     "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard",
+                          "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program",
+                          "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night")),
+    (CI + "bazel_select.py", '            rc = runner([bazel, "build", *BUILD_FLAGS, *common], cwd=cwd)\n', "            rc = 0\n",
+     "test_bazel_select", ("test_proof_targets_without_a_test_are_decided_by_a_build", "test_that_build_can_fail_the_shard")),
+    (CI + "bazel_select.py", 'if rc == NO_TESTS and kind == "proofs" and', "if rc == NO_TESTS and",
+     "test_bazel_select", "test_a_test_shard_without_a_test_stays_red"),
+    (CI + "bazel_select.py", "if rc == NO_TESTS and kind", "if rc and kind",
+     "test_bazel_select", ("test_a_failed_proof_is_not_asked_again",
+                           "test_no_clean_while_the_disk_is_roomy_and_a_failure_does_not_stop_the_next_package")),
     (CI + "bazel_select.py", '["test", *TEST_FLAGS] if s["ws"] == "rattle" else', '["test", *TEST_FLAGS] if True else',
      "test_bazel_select", "test_a_workspace_without_tests_is_built_not_tested"),
     # A timed label that names no target (a renamed slow test) is a weight that balances nothing and hides the rename.
@@ -508,7 +533,7 @@ CONTROLS = [
     # A kind of target that the change does not reach makes the job vanish, and ci-ok never knows.
     (CI + "bazel_select.py", "    n = max(1, len(group))", "    n = len(group)",
      "test_bazel_select", ("test_the_matrix_has_at_least_one_entry_per_kind", "test_a_change_that_reaches_only_proofs_or_only_tests_still_gives_both_jobs_an_answer")),
-    (CI + "bazel_select.py", "that is the answer, not a skipped job)\")\n        return 0", "that is the answer, not a skipped job)\")\n        return 1",
+    (CI + "bazel_select.py", "that is the answer, not a skipped job)\")\n        return lost", "that is the answer, not a skipped job)\")\n        return 1",
      "test_bazel_select", ("test_an_empty_shard_says_so_and_succeeds_without_calling_bazel", "test_a_change_that_reaches_only_proofs_or_only_tests_still_gives_both_jobs_an_answer")),
     (WF, '    if: ${{ !cancelled() && needs.rattle-stamp.result == \'success\' && needs.rattle-select.result == \'success\' && contains(fromJSON(\'["success", "skipped"]\'), needs.rattle-compiler.result) }}\n    runs-on: ubuntu-latest\n    timeout-minutes: ${{ matrix.limit }}\n    permissions:\n      contents: read\n      actions: read\n    strategy:\n      fail-fast: false\n      matrix: ${{ fromJSON(needs.rattle-select.outputs.proofs) }}', '    if: ${{ !cancelled() && needs.rattle-stamp.result == \'success\' && needs.rattle-select.outputs.proofs != \'\' && needs.rattle-select.result == \'success\' && contains(fromJSON(\'["success", "skipped"]\'), needs.rattle-compiler.result) }}\n    runs-on: ubuntu-latest\n    timeout-minutes: ${{ matrix.limit }}\n    permissions:\n      contents: read\n      actions: read\n    strategy:\n      fail-fast: false\n      matrix: ${{ fromJSON(needs.rattle-select.outputs.proofs) }}',
      "test_workflow_rules", "test_neither_rattle_job_waits_for_the_other_kind_to_have_targets"),
@@ -544,7 +569,8 @@ CONTROLS = [
     (CI + "bazel_select.py", '"heavy": True, "limit": max(HEAVY_LIMIT_MINUTES, shard_limit)}', '"heavy": True, "limit": shard_limit}',
      "test_bazel_select", "test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first"),
     (CI + "bazel_select.py", "        items = [i for i in selection[kind] if i not in heavy]", "        items = list(selection[kind])",
-     "test_bazel_select", "test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first"),
+     "test_bazel_select", ("test_the_heavy_ones_are_one_shard_of_their_own_with_a_limit_of_their_own_and_it_comes_first",
+                           "test_a_full_run_leaves_nothing_out_with_the_numbers_of_ci_and_of_the_night")),
     # A shard at its limit does not say which targets are done.
     (CI + "bazel_select.py", "    if limit_minutes:\n        timer = threading.Timer(", "    if False:\n        timer = threading.Timer(",
      "test_bazel_select", ("test_a_shard_that_reaches_80_percent_of_its_limit_writes_the_warning_to_the_summary",
@@ -569,7 +595,7 @@ CONTROLS = [
     (".github/workflows/nightly.yml", "github.event_name != 'pull_request' && needs.changed.outputs.changed == 'true' }}", "github.event_name != 'pull_request' && needs.changed.outputs.changed != '' }}",
      "test_lanes", "test_busy_comes_before_ask_so_that_a_night_that_waits_has_no_changed_output_and_opens_no_issue"),
     # The night's shards stop at 120 minutes, and one took 146.
-    (".github/workflows/nightly.yml", " --max-shards 10 --shard-limit 350 --out", " --max-shards 10 --out",
+    (".github/workflows/nightly.yml", " --max-shards 16 --shard-limit 350 --out", " --max-shards 16 --out",
      "test_lanes", "test_the_night_looks_for_a_pull_request_first_and_takes_at_most_eight_slots"),
     # No graph is read as "nothing is heavy", and nobody is told.
     (CI + "bazel_select.py", '    if done.returncode != 0 or "digraph" not in done.stdout:', "    if False:",
@@ -697,12 +723,15 @@ CONTROLS = [
                            "test_the_time_of_a_target_itself_wins_over_its_package",
                            "test_the_slowest_tests_never_meet_in_one_shard")),
     # The proofs of the compiler are run as plain tests.
-    (CI + "bazel_select.py", "                tests += [(ws, l) for l in labels if l not in proved]", "                tests += [(ws, l) for l in labels]",
+    (CI + "bazel_select.py", "                tests += [(ws, l) for l in labels if l not in proved and l not in crates]",
+     "                tests += [(ws, l) for l in labels if l not in crates]",
      "test_bazel_select", ("test_the_members_of_the_proved_set_are_proofs_not_tests", "test_a_change_to_a_build_input_selects_everything",
                            "test_a_full_run_selects_everything_and_says_why")),
     # Bazel's failure is not the shard's failure.
     (CI + "bazel_select.py", "        status = status or rc\n", "        status = 0\n",
      "test_bazel_select", ("test_a_status_that_is_not_zero_is_the_shards_status_in_every_workspace", "test_bazels_failure_is_the_shards_failure",
+                           "test_a_failed_proof_is_not_asked_again", "test_a_test_shard_without_a_test_stays_red",
+                           "test_that_build_can_fail_the_shard",
                            "test_no_clean_while_the_disk_is_roomy_and_a_failure_does_not_stop_the_next_package")),
     # A package that does not load is an empty answer.
     (CI + "bazel_select.py", "        except RuntimeError as e:\n            errors.append(str(e))", "        except RuntimeError:\n            pass",
@@ -719,7 +748,9 @@ CONTROLS = [
                            "test_a_package_that_does_not_load_is_an_error_not_an_empty_answer", "test_a_change_to_a_build_input_selects_everything",
                            "test_a_change_that_no_proof_reads_selects_nothing_and_says_so",
                            "test_a_new_folder_with_no_build_file_reaches_nothing_and_says_so",
-                           "test_the_target_of_a_link_and_a_deleted_build_file_are_still_reached")),
+                           "test_the_target_of_a_link_and_a_deleted_build_file_are_still_reached",
+                           "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
     # --- lanes.py: one issue per lane
     (CI + "lanes.py", '        if i["title"] == title:', '        if title in i["title"]:',
      "test_lanes", "test_an_issue_with_another_title_is_not_ours"),
@@ -1508,6 +1539,26 @@ CONTROLS = [
      'test_compiler_identity', ('test_a_compiler_that_tells_another_version_or_commit_builds_again',)),
     (".github/workflows/rattle-macos-ci.yml", "    needs: [cross, facade]\n", "    needs: cross\n",
      "test_rattle_macos_package", "test_the_parts_of_the_tests_build_neither_the_facade_nor_antt"),
+    # --- a proved crate that no test names is proved by no run
+    ("tools/proofs/reach.py", "ALL_RATTLE = '%s union (%s)' % (_TESTS, UNTESTED_CRATES)", "ALL_RATTLE = _TESTS",
+     "test_reach.Selection", "test_a_proved_crate_that_no_test_names_is_selected"),
+    (CI + "bazel_select.py", "                proofs += [(ws, l) for l in mine + rest]\n",
+     "                proofs += [(ws, l) for l in mine]\n",
+     "test_bazel_select", ("test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
+    (CI + "bazel_select.py", "    timings = {**timings, \"targets\": {**small, **timings.get(\"targets\", {})}}\n", "",
+     "test_bazel_select", ("test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
+    ("tools/proofs/reach.py", '" ".join(left_out)) if left_out else query', '" ".join(left_out)) if False else query',
+     "test_reach.Selection", "test_a_label_of_the_exceptions_is_taken_out_of_the_query_and_an_empty_list_changes_nothing"),
+    ("tools/proofs/reach.py", '|_crate_test|sh_test) rule$"', '|_crate_test|sh_test|_errors_test) rule$"',
+     "test_reach.Selection", "test_a_test_that_reads_only_a_part_of_a_crate_does_not_prove_it"),
+    ("tools/proofs/driver.py", "    return sorted(reach - crates), list(extra) + sorted(reach & crates)", "    return sorted(reach), list(extra)",
+     "test_run.Crates", "test_a_crate_that_no_test_names_is_built_not_tested_so_that_its_build_is_its_result"),
+    ("tools/proofs/run.py", '"crates": reach.crates_query(w), ', "",
+     "test_run.Plan", "test_all_selects_everything"),
+    ("tools/proofs/reach.py", '" rule$", rdeps', '"^(_library|_binary|alias) rule$", rdeps',
+     "test_reach.Selection", "test_a_select_in_any_rule_counts_for_nothing"),
 ]
 
 COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
@@ -1543,7 +1594,8 @@ def run(control):
                 shutil.copy2(src, dst)
         (base / "docs" / "project").mkdir(parents=True, exist_ok=True)
         apply(base, rel, old, new)
-        where = next((base / d for d in (".github/scripts", "tools/packages") if (base / d / f"{module}.py").is_file()), base / "tools" / "ci")
+        named = module.split()[0].split(".")[0]  # `test_x.Class` runs that class of test_x.py alone
+        where = next((base / d for d in (".github/scripts", "tools/packages", "tools/proofs") if (base / d / f"{named}.py").is_file()), base / "tools" / "ci")
         if rel.startswith("stack/cargo-rattle/"):
             where = base / "stack" / "cargo-rattle" / "tests"
         out = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *module.split()], cwd=where,

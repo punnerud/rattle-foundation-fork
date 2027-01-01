@@ -34,7 +34,8 @@ fetched (`fetch-depth: 0` or the two shas) and `persist-credentials: false`. The
    `stack/` crate without a workspace) is listed as LEFT OUT with the reason. A path inside a workspace but in no package
    is left out loudly, never silently.
 2. **Targets** (`driver.py`, in the container): per workspace one `bazel query`: `tests(rdeps(//..., set(<packages>)))` for
-   `rattle/` (the non-manual tests of `//...` and the members of `//compiler:proved`, which are the compiler's own proofs),
+   `rattle/` (the non-manual tests of `//...`, the members of `//compiler:proved`, which are the compiler's own proofs, and every
+   proved crate that no such test proves: `UNTESTED_CRATES` in `reach.py`; a test counts only if building it needs the crate's theorem, which `errors_test` does not),
    `kind('rule', rdeps(...))` for a stack workspace (a `rattle_library` proves its contracts when it is built). `//compiler:verdicts`
    is a filegroup, so it is built, not tested, when the compiler changed or everything is selected. A package that does not load
    (a broken `BUILD.bazel`) is reported as a failure `load:PACKAGE` with Bazel's message, and the rest is still queried.

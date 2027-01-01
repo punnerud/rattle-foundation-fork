@@ -71,6 +71,11 @@ def query(expr, cwd, qflags):
     return labels, errors
 
 
+def selected_and_builds(reach, crates, extra):
+    """(tests, things to build). A crate has no test result: it passes when its build ends, so it goes with the builds."""
+    return sorted(reach - crates), list(extra) + sorted(reach & crates)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     for d in ("home", "tmp"):
@@ -115,7 +120,9 @@ def main():
                 except RuntimeError:
                     pass
             builds = [b for b in ws.get("builds", []) if b in queryable]
-            entry["selected"], entry["builds"] = sorted(reach), builds
+            crates = query(ws["crates"], cwd, qflags)[0] if ws.get("crates") and reach else set()
+            entry["selected"], builds = selected_and_builds(reach, crates, builds)
+            entry["builds"] = builds
             entry["all"] = len(everything) + len(queryable)
         except RuntimeError as e:
             entry["error"] = str(e)

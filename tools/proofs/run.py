@@ -100,7 +100,7 @@ def plan_json(plan, changed, tree_paths):
         reach_q, all_q = reach.selection_queries(plan, w)
         why = plan.full.get(w) or (f"{len(plan.packages[w])} changed package(s)" + (f" + {len(plan.rattle_packages)} of rattle/ seen through @rattle" if w != reach.RATTLE and plan.rattle_packages else "")
                                    if reach_q else "no changed path reaches it")
-        wss.append({"id": w.replace("/", "_"), "path": w, "reach": reach_q, "everything": all_q, "why": why, "left_out": [],
+        wss.append({"id": w.replace("/", "_"), "path": w, "reach": reach_q, "everything": all_q, "crates": reach.crates_query(w), "why": why, "left_out": [],
                     "builds": reach.built_not_tested(plan, w), "builds_all": ["//compiler:verdicts"] if w == reach.RATTLE else []})
     return {"workspaces": wss, "antt": antt}
 

@@ -271,7 +271,7 @@ def check_thread_stack(compiler, folder, args):
 
 
 def check_thread_leak(compiler, folder, args):
-    """A thread that has ended gives its stack back: `vmmap` shows no stack region for it."""
+    """A thread that has ended gives back its stack and its heap's record: `vmmap` shows no region for them."""
     lib = TESTS.parents[2] / 'library'
     crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
               'alloc': ',core,global', 'heap': ',core,os,access,alloc',
@@ -300,7 +300,11 @@ def check_thread_leak(compiler, folder, args):
     # Without the fix there is one region for every thread that has run (about 3000 here).
     if regions > 100:
         raise SystemExit(f'thread_leak {args}: {regions} stack regions are left after {threads} threads')
-    print(f'thread_leak {args[0]} OK ({regions} stack regions)', flush=True)
+    # A heap's record takes a page of 16 KiB, so 3000 threads that left theirs would show over 30 MB.
+    footprint = next(line.split()[-1] for line in summary.splitlines() if line.startswith('Physical footprint:'))
+    if not footprint.endswith('K') and not (footprint.endswith('M') and float(footprint[:-1]) < 10):
+        raise SystemExit(f'thread_leak {args}: {footprint} are in use after {threads} threads')
+    print(f'thread_leak {args[0]} OK ({regions} stack regions, {footprint})', flush=True)
 
 
 def check_callbacks(compiler, folder, args):

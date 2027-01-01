@@ -1203,6 +1203,68 @@ fn cap_buffers(b: &mut CodeBuf, list: u32, count: u32) {
     b.bind(done);
 }
 
+/// Compares the type of the socket X0 with SOCK_STREAM, so that `Cond::Hi` holds for a socket that keeps datagrams
+/// apart, and not for a stream or for what is not a socket. X0 to X2 keep their values. FP and LR must be saved.
+fn compare_socket_type(b: &mut CodeBuf) {
+    // X0 to X2 at 0, the type at 24 and its size at 32.
+    b.emit(sub_imm(SP, SP, 48));
+    b.emit(stp_off(X0, X1, SP, 0));
+    b.emit(str_uoff(Width::B64, X2, SP, 2));
+    b.emit(str_uoff(Width::B64, XZR, SP, 3));
+    b.emit(movz(X9, 4, 0));
+    b.emit(str_uoff(Width::B64, X9, SP, 4));
+    b.emit(movz(X1, 0xffff, 0)); // SOL_SOCKET
+    b.emit(movz(X2, 0x1008, 0)); // SO_TYPE
+    b.emit(add_imm(X3, SP, 24));
+    b.emit(add_imm(X4, SP, 32));
+    b.call_import(IMP_GETSOCKOPT); // It leaves the type 0 for what is not a socket.
+    b.emit(ldr_uoff(Width::B64, X9, SP, 3));
+    b.emit(cmp_imm(X9, 1)); // SOCK_STREAM
+    b.emit(ldp_off(X0, X1, SP, 0));
+    b.emit(ldr_uoff(Width::B64, X2, SP, 2));
+    b.emit(add_imm(SP, SP, 48));
+}
+
+/// Darwin's read with no room takes a datagram and drops it, and Linux's answers 0 and leaves it. This branches to
+/// `nothing` for a datagram socket X0 whose list at X1, of X2 buffers, holds no bytes. It uses X9 to X11.
+fn leave_if_no_room(b: &mut CodeBuf, nothing: usize) {
+    let look = b.new_label();
+    let empty = b.new_label();
+    let read = b.new_label();
+    b.emit(cmp_imm(X2, MOST_BUFFERS));
+    b.b_cond(Cond::Hi, read); // Darwin refuses it.
+    b.emit(mov_reg(X9, X1));
+    b.emit(mov_reg(X10, X2));
+    b.bind(look);
+    b.cbz(X10, empty);
+    b.emit(ldr_uoff(Width::B64, X11, X9, 1));
+    b.cbnz(X11, read);
+    b.emit(add_imm(X9, X9, 16));
+    b.emit(sub_imm(X10, X10, 1));
+    b.b(look);
+    b.bind(empty);
+    compare_socket_type(b);
+    b.b_cond(Cond::Hi, nothing);
+    b.bind(read);
+}
+
+/// X0 becomes the answer for a list of no buffers on the descriptor X0: 0, or -9 (EBADF) if it isn't open, which
+/// is all that F_GETFD can say. FP and LR must be saved.
+fn answer_empty_list(b: &mut CodeBuf) {
+    let open = b.new_label();
+    let done = b.new_label();
+    b.emit(movz(X1, 1, 0)); // F_GETFD
+    b.call_import(IMP_FCNTL);
+    b.emit(sxt(Width::B32, X9, X0));
+    b.emit(cmp_imm(X9, 0));
+    b.b_cond(Cond::Ge, open);
+    b.emit(movn(X0, 8, 0)); // -9 (-EBADF)
+    b.b(done);
+    b.bind(open);
+    b.emit(movz(X0, 0, 0));
+    b.bind(done);
+}
+
 /// Linux's current_exe reads this link. Darwin has no procfs, so ask the
 /// kernel for the running executable. Every other path goes to readlink.
 #[partial]
@@ -1279,29 +1341,53 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(RET);
         }
         CallKind::Counted(slot) => {
+            let done = b.new_label();
             b.emit(stp_pre(FP, LR, SP, -2));
             b.emit(mov_sp(FP, SP));
             cap_count(&mut b, X2);
+            if slot == IMP_READ {
+                // A read of no bytes from a datagram socket answers 0 without a call.
+                let read = b.new_label();
+                b.cbnz(X2, read);
+                compare_socket_type(&mut b);
+                b.b_cond(Cond::Ls, read);
+                b.emit(movz(X0, 0, 0));
+                b.b(done);
+                b.bind(read);
+            }
             b.call_import(slot);
             check_posix_error(&mut b);
+            b.bind(done);
             b.emit(ldp_post(FP, LR, SP, 2));
             b.emit(RET);
         }
         CallKind::Vectored(slot) => {
-            // A list of no buffers moves no bytes on Linux. Darwin refuses it.
+            // A list of no buffers moves no bytes on Linux, which still says EBADF. Darwin refuses the list.
             let empty = b.new_label();
-            b.emit(uxt(Width::B32, X2, X2));
-            b.cbz(X2, empty);
+            let done = b.new_label();
             b.emit(stp_pre(FP, LR, SP, -2));
             b.emit(mov_sp(FP, SP));
+            b.emit(uxt(Width::B32, X2, X2));
+            b.cbz(X2, empty);
+            if slot == IMP_READV {
+                let nothing = b.new_label();
+                let read = b.new_label();
+                leave_if_no_room(&mut b, nothing);
+                b.b(read);
+                b.bind(nothing);
+                b.emit(movz(X0, 0, 0));
+                b.b(done);
+                b.bind(read);
+            }
             cap_buffers(&mut b, X1, X2);
             b.call_import(slot);
             check_posix_error(&mut b);
+            b.b(done);
+            b.bind(empty);
+            answer_empty_list(&mut b);
+            b.bind(done);
             b.emit(mov_sp(SP, FP));
             b.emit(ldp_post(FP, LR, SP, 2));
-            b.emit(RET);
-            b.bind(empty);
-            b.emit(movz(X0, 0, 0));
             b.emit(RET);
         }
         CallKind::Dirfd(slot) => {
@@ -2491,7 +2577,7 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             check_posix_error(&mut b);
             b.b(done);
             b.bind(empty);
-            b.emit(movz(X0, 0, 0));
+            answer_empty_list(&mut b);
             b.b(done);
             b.bind(refused);
             b.emit(movn(X0, 94, 0)); // -95 (-EOPNOTSUPP)

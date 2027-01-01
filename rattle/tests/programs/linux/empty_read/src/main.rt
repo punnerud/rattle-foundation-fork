@@ -1,0 +1,68 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A `read` or `readv` with no room leaves a datagram where it is, and a list of no buffers on a descriptor that is
+//! not open says EBADF, both as on Linux.
+
+#![dialect(Rust)]
+
+use std::io::{self, IoSlice, IoSliceMut};
+use std::os::fd::AsRawFd;
+use std::os::linux;
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
+
+/// A number that no descriptor has here.
+const CLOSED: u32 = 900;
+
+/// EBADF.
+const BAD_DESCRIPTOR: u16 = 9;
+
+/// The offset that stands for the file's own position.
+const AT_POSITION: usize = usize::MAX;
+
+fn main() -> io::Result<()> {
+    let (near, far) = UnixDatagram::pair()?;
+    far.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let socket = far.as_raw_fd() as u32;
+    near.send(b"a")?;
+    near.send(b"b")?;
+
+    assert!(linux::read(socket, &mut []) == 0);
+    let mut byte = [0; 1];
+    assert!(far.recv(&mut byte)? == 1);
+    assert!(byte == *b"a");
+
+    let mut first: [u8; 0] = [];
+    let mut second: [u8; 0] = [];
+    let mut list = [IoSliceMut::new(&mut first), IoSliceMut::new(&mut second)];
+    assert!(matches!(io::read_vectored(socket, &mut list), Ok(0)));
+    assert!(far.recv(&mut byte)? == 1);
+    assert!(byte == *b"b");
+
+    // With room, a datagram is taken as before.
+    near.send(b"c")?;
+    assert!(linux::read(socket, &mut byte) == 1);
+    assert!(byte == *b"c");
+
+    let mut none: [IoSliceMut<'_>; 0] = [];
+    let nothing: [IoSlice<'_>; 0] = [];
+    assert!(matches!(io::read_vectored(socket, &mut none), Ok(0)));
+    assert!(matches!(io::write_vectored(socket, &nothing), Ok(0)));
+
+    assert!(linux::read(CLOSED, &mut []) == -9);
+    let answer = io::read_vectored(CLOSED, &mut none);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
+    let answer = io::write_vectored(CLOSED, &nothing);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
+    let answer = io::read_vectored_at(CLOSED, &mut none, 0);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
+    let answer = io::write_vectored_at(CLOSED, &nothing, 0);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
+    // `preadv2` and `pwritev2`.
+    let answer = io::read_vectored_with(CLOSED, &mut none, AT_POSITION, 0);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
+    let answer = io::write_vectored_with(CLOSED, &nothing, AT_POSITION, 0);
+    assert!(matches!(answer, Err(error) if error.0 == BAD_DESCRIPTOR));
+    Ok(())
+}

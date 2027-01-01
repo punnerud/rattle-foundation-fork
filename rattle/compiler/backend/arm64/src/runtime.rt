@@ -1412,6 +1412,7 @@ fn answer_no_buffers_at(b: &mut CodeBuf, slot: u32, done: usize) {
     b.emit(stp_off(XZR, XZR, SP, 0));
     b.emit(mov_sp(X1, SP));
     b.emit(movz(X2, 1, 0));
+    b.emit(asr_imm(X3, X3, 63)); // Only its sign counts: Darwin looks at a file's limit even for no bytes.
     b.call_import(slot);
     check_posix_error(b);
     b.emit(cmn_imm(X0, 21)); // -21 (-EISDIR)

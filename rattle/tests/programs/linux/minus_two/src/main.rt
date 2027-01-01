@@ -1,0 +1,50 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A directory descriptor of -2 is no descriptor, so a call that takes a relative name with it says EBADF, as on
+//! Linux. It is what a failed `openat` answers for a missing file, so a program that goes on with that answer must not
+//! reach the working directory. All of this happens in a new folder that the program makes itself.
+
+#![dialect(Rust)]
+
+use std::fs;
+use std::io;
+use std::os::linux;
+
+const MINUS_TWO: u32 = 0xFFFF_FFFE;
+
+/// -100, Linux's AT_FDCWD.
+const AT_FDCWD: u32 = 0xFFFF_FF9C;
+
+/// O_WRONLY, O_CREAT and O_NOCTTY.
+const CREATE: u32 = 0x141;
+
+/// -EBADF.
+const BAD_DESCRIPTOR: isize = -9;
+
+fn main() -> io::Result<()> {
+    let base = std::env::var("TEST_TMPDIR").unwrap();
+    assert!(base.starts_with("/"));
+    let folder = format!("{base}/minus-two");
+    // Both fail rather than go on in a folder that was there before, or in the wrong one.
+    fs::create_dir(folder.as_str())?;
+    std::env::set_current_dir(folder.as_str())?;
+    fs::write("victim", "kept")?;
+
+    let mut status = [0u8; 144];
+    assert!(linux::newfstatat(MINUS_TWO, b"victim\0", &mut status, 0) == BAD_DESCRIPTOR);
+    assert!(linux::utimensat(MINUS_TWO, b"victim\0", None, 0) == BAD_DESCRIPTOR);
+    assert!(linux::openat(MINUS_TWO, b"opened\0", CREATE, 0o644) == BAD_DESCRIPTOR);
+    assert!(linux::mkdirat(MINUS_TWO, b"made\0", 0o755) == BAD_DESCRIPTOR);
+    assert!(linux::unlinkat(MINUS_TWO, b"victim\0", 0) == BAD_DESCRIPTOR);
+    assert!(fs::exists("victim")?);
+    assert!(!fs::exists("opened")?);
+    assert!(!fs::exists("made")?);
+
+    // An absolute name doesn't use the descriptor.
+    assert!(linux::newfstatat(MINUS_TWO, b"/\0", &mut status, 0) == 0);
+    // -100 is still the working directory.
+    assert!(linux::unlinkat(AT_FDCWD, b"victim\0", 0) == 0);
+    assert!(!fs::exists("victim")?);
+    Ok(())
+}

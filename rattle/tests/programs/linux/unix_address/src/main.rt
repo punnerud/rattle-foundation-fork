@@ -1,0 +1,60 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The length of a Unix socket's path address ends after the path's first zero, also when the program that bound it
+//! passed all of `sockaddr_un`, as C programs often do. It works in the test's temporary folder, with relative names.
+
+#![dialect(Rust)]
+
+use std::io::{self, IoSliceMut};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::linux;
+use std::os::unix::net::UnixDatagram;
+use std::path::Path;
+use std::time::Duration;
+
+const UNIX: u32 = 1;
+
+const DATAGRAMS: u32 = 2;
+
+fn main() -> io::Result<()> {
+    let folder = std::env::var("TEST_TMPDIR").unwrap();
+    std::env::set_current_dir(folder.as_str())?;
+
+    let socket = linux::socket(UNIX, DATAGRAMS, 0);
+    assert!(socket >= 0);
+    let socket = socket as u32;
+
+    // The family, the path `s1`, its zero, one byte of junk, and zeros up to 106 bytes, which is all of Darwin's
+    // `sockaddr_un` (Linux's has 110). The junk shows that the path ends at its first zero, not at its last other byte.
+    let mut address = [0u8; 106];
+    address[0] = 1;
+    address[2] = b's';
+    address[3] = b'1';
+    address[5] = b'x';
+    assert!(linux::bind(socket, Some(&address), 106) == 0);
+
+    let mut name = [0u8; 128];
+    let mut size = [128, 0, 0, 0];
+    assert!(linux::getsockname(socket, &mut name, &mut size) == 0);
+    assert!(u32::from_le_bytes(size) == 5);
+
+    let receiver = UnixDatagram::bind("r1")?;
+    receiver.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let bound = unsafe { UnixDatagram::from_raw_fd(socket as i32) };
+    assert!(bound.local_addr()?.as_pathname() == Some(Path::new("s1")));
+
+    bound.send_to(b"x", "r1")?;
+    let (_, sender) = receiver.recv_from(&mut [0; 4])?;
+    assert!(sender.as_pathname() == Some(Path::new("s1")));
+    UnixDatagram::unbound()?.connect(sender.as_pathname().unwrap())?;
+
+    // `recvmsg` has a path of its own to the same answer.
+    bound.send_to(b"y", "r1")?;
+    let mut data = [0; 4];
+    let mut from = [0u8; 128];
+    let got = io::receive_message(receiver.as_raw_fd() as u32, &mut [IoSliceMut::new(&mut data)], &mut from, 0);
+    assert!(matches!(got, Ok(it) if it.address_size == 5));
+    assert!(from[..5] == [1, 0, b's', b'1', 0]);
+    Ok(())
+}

@@ -395,6 +395,9 @@ pub enum CallKind {
     /// Darwin's command that takes a `struct flock`, and whether the lock is of the open file and not of the process.
     RecordLock(u32, bool),
     Ioctl(u64),
+    /// How many bytes a descriptor has still to send. Darwin's TIOCOUTQ is for terminals only, and a socket has
+    /// SO_NWRITE instead.
+    Unsent,
     TerminalSettings,
     Statx,
     Utimensat,
@@ -546,7 +549,7 @@ pub fn lookup_syscall(name: &str) -> CallKind {
         "fcntl_ofd_setlkw" => CallKind::RecordLock(91, true),
         "ioctl_fionbio" => CallKind::Ioctl(0x8004_667E),
         "ioctl_fionread" => CallKind::Ioctl(0x4004_667F),
-        "ioctl_tiocoutq" => CallKind::Ioctl(0x4004_7473),
+        "ioctl_tiocoutq" => CallKind::Unsent,
         "ioctl_tiocgwinsz" => CallKind::Ioctl(0x4008_7468),
         "ioctl_tcgets" => CallKind::TerminalSettings,
         "exit_group" => CallKind::Exit(IMP_EXIT),

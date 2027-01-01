@@ -1,0 +1,18 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! One `getrandom` fills the whole buffer, as on Linux, also beyond the 256 bytes that macOS's `getentropy` gives a
+//! call. A part of it that is all zeros after the call was not written: chance does that less than once in 2^600.
+
+#![dialect(Rust)]
+
+use std::os::linux;
+
+fn main() {
+    let mut bytes = [0u8; 600];
+    assert!(linux::getrandom(&mut bytes, 0) == 600);
+    assert!(bytes[0..256] != [0; 256]);
+    assert!(bytes[256..512] != [0; 256]);
+    // The last part is short.
+    assert!(bytes[512..600] != [0; 88]);
+}

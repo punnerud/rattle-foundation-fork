@@ -1,0 +1,80 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Remaps parts of a mapping, and reads what is left. macOS's pages are 16 KiB, and the language's are 4 KiB.
+//! It ends with 42 if the new mappings have the bytes, what it kept is as it was and the old whole pages are gone.
+
+use core::operations::{addr, load, map_pages, remap_pages, store, with_addr};
+
+const PART: usize = 4096;
+
+unsafe extern "C" {
+    fn msync(start: *mut u8, size: usize, flags: i32) -> i32;
+}
+
+/// A pointer to this byte of the mapping.
+unsafe fn at(start: *mut u8, offset: usize) -> *mut u8 {
+    unsafe { with_addr(start, addr(start) + offset) }
+}
+
+fn main() -> u8 {
+    unsafe {
+        let start = map_pages(12 * PART);
+        if addr(start) == 0 {
+            return 1;
+        }
+        let low = at(start, PART);
+        let middle = at(start, 5 * PART);
+        let high = at(start, 9 * PART);
+        store(start, 17);
+        store(low, 19);
+        store(middle, 21);
+        store(high, 23);
+
+        // The first 4 KiB, which shares its page with `low`.
+        let first = remap_pages(start, PART, 2 * PART);
+        if addr(first) == 0 {
+            return 2;
+        }
+        if load(first as *const u8) != 17 || load(low as *const u8) != 19 {
+            return 3;
+        }
+
+        // From `low`'s page to `high`'s, with one whole page of 16 KiB between.
+        let between = remap_pages(at(start, 2 * PART), 7 * PART, 8 * PART);
+        if addr(between) == 0 {
+            return 4;
+        }
+        if load(at(between, 3 * PART) as *const u8) != 21 {
+            return 5;
+        }
+        if load(low as *const u8) != 19 || load(high as *const u8) != 23 {
+            return 6;
+        }
+        // The whole page between is gone.
+        if msync(at(start, 4 * PART), 4 * PART, 1) != -1 {
+            return 7;
+        }
+
+        // An end inside a part goes up to the part's end, as on Linux.
+        let other = map_pages(8 * PART);
+        let moved = remap_pages(at(other, 4 * PART), 3 * PART + 1, 4 * PART);
+        if addr(moved) == 0 {
+            return 8;
+        }
+        if msync(at(other, 4 * PART), 4 * PART, 1) != -1 {
+            return 9;
+        }
+
+        // A start inside a part gives null and changes nothing, as on Linux.
+        let last = map_pages(12 * PART);
+        store(at(last, 9 * PART), 29);
+        if addr(remap_pages(at(last, 4 * PART + 1), 7 * PART, 8 * PART)) != 0 {
+            return 10;
+        }
+        if msync(at(last, 4 * PART), 4 * PART, 1) != 0 || load(at(last, 9 * PART) as *const u8) != 29 {
+            return 11;
+        }
+        42
+    }
+}

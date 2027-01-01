@@ -176,6 +176,23 @@ def check_extremes(compiler, folder, args):
     print(f'extremes {args[0]} OK', flush=True)
 
 
+def check_remap_parts(compiler, folder, args):
+    """Remapping part of a mapping leaves the memory beside it, with the real library."""
+    lib = TESTS.parents[2] / 'library'
+    crates = {'core': '', 'os': ',core', 'global': ',core', 'access': ',core,os',
+              'alloc': ',core,global', 'heap': ',core,os,access,alloc',
+              'std': ',core,os,access,heap,global,alloc'}
+    binary = folder / 'remap_parts'
+    sp.run([compiler, 'build', '--unproved', '--target', 'arm64-macos', *args,
+            '--crate-name', 'app', '--output', binary, '--library-crates', ','.join(crates),
+            *(f'{name}={lib}/{name}/src/lib.rt{uses}' for name, uses in crates.items()),
+            f'app={TESTS}/remap_parts/src/main.rt,core,os,std'], cwd=folder, check=True, timeout=90)
+    run = sp.run([binary], cwd=folder, capture_output=True, timeout=30)
+    if run.returncode != 42:
+        raise SystemExit(f'remap_parts {args}: exit={run.returncode}, {run.stderr!r}')
+    print(f'remap_parts {args[0]} OK', flush=True)
+
+
 def check_sockets(compiler, folder, args):
     """Socket addresses, which have Linux's bytes in a program, with the real library."""
     lib = TESTS.parents[2] / 'library'
@@ -719,6 +736,7 @@ def main():
             check_current_exe(compiler, Path(temp), args)
             check_remainder(compiler, Path(temp), args)
             check_spawn_failure(compiler, Path(temp), args)
+            check_remap_parts(compiler, Path(temp), args)
             check_sockets(compiler, Path(temp), args)
             check_syscall_verify(compiler, Path(temp), args)
             check_time_verify(compiler, Path(temp), args)

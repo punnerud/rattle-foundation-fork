@@ -1,0 +1,19 @@
+// Copyright 2026 Rattle Foundation contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `nanosleep` with no time to sleep says EFAULT, as on Linux, and the program goes on.
+
+#![dialect(Rust)]
+
+use std::os::linux;
+
+/// -EFAULT.
+const FAULT: isize = -14;
+
+fn main() {
+    let mut left = [0u8; 16];
+    assert!(linux::nanosleep(None, None) == FAULT);
+    assert!(linux::nanosleep(None, Some(&mut left)) == FAULT);
+    // A time of zero is slept.
+    assert!(linux::nanosleep(Some(&[0; 16]), None) == 0);
+}

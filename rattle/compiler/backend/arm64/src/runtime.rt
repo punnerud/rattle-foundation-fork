@@ -1782,6 +1782,20 @@ pub fn emit_syscall(name: &str) -> CodeBuf {
             b.emit(ldp_post(FP, LR, SP, 2));
             b.emit(RET);
         }
+        CallKind::Nanosleep => {
+            // Linux answers a null time to sleep with EFAULT. It must not reach libc, which reads it.
+            let fault = b.new_label();
+            b.cbz(X0, fault);
+            b.emit(stp_pre(FP, LR, SP, -2));
+            b.emit(mov_sp(FP, SP));
+            b.call_import(IMP_NANOSLEEP);
+            check_int_error(&mut b);
+            b.emit(ldp_post(FP, LR, SP, 2));
+            b.emit(RET);
+            b.bind(fault);
+            b.emit(movn(X0, 13, 0)); // -14 (-EFAULT)
+            b.emit(RET);
+        }
         CallKind::Wait4 => {
             // WNOHANG 1 and WUNTRACED 2 are the same. Linux's other options, and what the child used, are not.
             let refused = b.new_label();

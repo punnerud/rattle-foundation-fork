@@ -359,6 +359,7 @@ pub enum CallKind {
     /// A call that gives a 64-bit number and -1 for an error (`time`, `times`).
     DirectLong(u32),
     ClockSet,
+    Nanosleep,
     Settimeofday,
     Gettimeofday,
     Utimes,
@@ -515,7 +516,7 @@ pub fn lookup_syscall(name: &str) -> CallKind {
         "getsockname" => CallKind::SockaddrResult(IMP_GETSOCKNAME, 1, 2),
         "getpeername" => CallKind::SockaddrResult(IMP_GETPEERNAME, 1, 2),
         "poll" => CallKind::DirectInt(IMP_POLL),
-        "nanosleep" => CallKind::DirectInt(IMP_NANOSLEEP),
+        "nanosleep" => CallKind::Nanosleep,
         "fork" => CallKind::DirectInt(IMP_FORK),
         "execve" => CallKind::DirectInt(IMP_EXECVE),
         "wait4" => CallKind::Wait4,

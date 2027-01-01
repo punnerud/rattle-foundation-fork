@@ -175,6 +175,12 @@ CONTROLS = [
     (CI + "plan.py", "        if why:\n            self.docs = True\n            return self.note(path, \"rattle, \" + why)\n", "",
      "test_plan", ("test_a_new_folder_with_no_build_file_under_rattle_selects_no_bazel_target",
                    "test_the_target_of_a_link_and_a_file_of_a_deleted_package_are_selected")),
+    # A `loopback` test is `manual`: only the selection names it.
+    (CI + "bazel_select.py",
+     "sorted((labels & crates) - set(mine) - programs_of(run)) + sorted(run)",
+     "sorted((labels & crates) - set(mine))",
+     "test_bazel_select",
+     "test_a_reached_loopback_test_runs_and_proves_its_program"),
     (CI + "bazel_select.py", "            changed.remove(path)\n", "            pass\n",
      "test_bazel_select", "test_a_new_folder_with_no_build_file_reaches_nothing_and_says_so"),
     # --- stack_scope.py
@@ -356,7 +362,8 @@ CONTROLS = [
     # bazel test is used for a workspace that holds no test.
     (CI + "bazel_select.py", "    if own is not None:\n        return float(own)\n", "",
      "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard",
-                          "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs")),
+                          "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
     (CI + "bazel_select.py", '["test", *TEST_FLAGS] if s["ws"] == "rattle" else', '["test", *TEST_FLAGS] if True else',
      "test_bazel_select", "test_a_workspace_without_tests_is_built_not_tested"),
     # A timed label that names no target (a renamed slow test) is a weight that balances nothing and hides the rename.
@@ -722,7 +729,8 @@ CONTROLS = [
                            "test_a_change_that_no_proof_reads_selects_nothing_and_says_so",
                            "test_a_new_folder_with_no_build_file_reaches_nothing_and_says_so",
                            "test_the_target_of_a_link_and_a_deleted_build_file_are_still_reached",
-                           "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs")),
+                           "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
     # --- lanes.py: one issue per lane
     (CI + "lanes.py", '        if i["title"] == title:', '        if title in i["title"]:',
      "test_lanes", "test_an_issue_with_another_title_is_not_ours"),
@@ -1514,11 +1522,13 @@ CONTROLS = [
     # --- a proved crate that no test names is proved by no run
     ("tools/proofs/reach.py", "ALL_RATTLE = '%s union (%s)' % (_TESTS, UNTESTED_CRATES)", "ALL_RATTLE = _TESTS",
      "test_reach.Selection", "test_a_proved_crate_that_no_test_names_is_selected"),
-    (CI + "bazel_select.py", "                proofs += [(ws, l) for l in mine + sorted((labels & crates) - set(mine))]\n",
+    (CI + "bazel_select.py", "                proofs += [(ws, l) for l in mine + rest]\n",
      "                proofs += [(ws, l) for l in mine]\n",
-     "test_bazel_select", "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs"),
+     "test_bazel_select", ("test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
     (CI + "bazel_select.py", "    timings = {**timings, \"targets\": {**small, **timings.get(\"targets\", {})}}\n", "",
-     "test_bazel_select", "test_a_proved_crate_that_no_test_names_is_built_with_the_proofs"),
+     "test_bazel_select", ("test_a_proved_crate_that_no_test_names_is_built_with_the_proofs",
+                           "test_a_reached_loopback_test_runs_and_proves_its_program")),
 ]
 
 COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]

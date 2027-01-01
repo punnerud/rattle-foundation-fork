@@ -126,6 +126,11 @@ def label_set(ws, pkgs, via_rattle=False):
     return [f"{prefix}{p}:*" for p in sorted(pkgs)]
 
 
+# The tests of a program with `loopback`. They are `manual`, so no pattern of a run takes them: CI
+# names those that a change reaches (tools/ci/bazel_select.py). A test of a program builds it, and
+# so proves it.
+LOOPBACK_TESTS = 'attr("tags", "\\bneeds_loopback\\b", //...)'
+
 # A crate that building proves. `bazel test //...` builds one even if no test names it; a selection of tests alone does not, so a
 # crate that no test depends on, or only tests with something unproved below them, was proved by no run. Those are named themselves.
 _MANUAL = 'attr("tags", "\\bmanual\\b", //...)'

@@ -10,7 +10,9 @@
 `select` asks Bazel (`bazel query`, nothing is built) for the test targets that the changed paths reach. The
 paths-to-packages part is tools/proofs/reach.py, which has no Bazel in it. The targets are then split in two kinds,
 run in this order: `tests` (the tests that `bazel test //...` runs) and `proofs` (the members of `//compiler:proved`, the
-compiler's own proofs, the proved crates that no test proves, and the proofs of the stack workspaces). Each kind is cut into shards by measured time
+compiler's own proofs, the proved crates that no test proves, the tests of a program with
+`loopback`, which are `manual` and so are named here, and the proofs of the stack workspaces).
+Each kind is cut into shards by measured time
 (`bazel_timings.json`; a target that was never timed gets a default, never zero), at most MAX_SHARDS of
 SHARD_SECONDS each. What does not fit is listed as NOT RUN in the summary and left to the nightly run: a shard
 that would outlast its time limit is a worse answer than a plain list of what was left out.
@@ -228,6 +230,11 @@ def heavy_targets(graph_text, labels, share=HEAVY_SHARE, candidates=None):
     return sorted(l for l, n in sizes.items() if l in pool and whole and n >= share * whole and n >= HEAVY_MIN_PACKAGES), sizes, whole
 
 
+def programs_of(run_tests):
+    """The programs of `program_test`s: the test of NAME is NAME_test."""
+    return {l.removesuffix("_test") for l in run_tests}
+
+
 # Both listings use -z: without it git quotes a path with a non-ASCII byte ("a/\\303\\251"), which is then in no workspace.
 def changed_paths(root, base, head):
     done = subprocess.run(["git", "diff", "--name-only", "-z", "--no-renames", base, head], cwd=root, capture_output=True,
@@ -280,15 +287,22 @@ def select(root, base, head, everything=False, bazel="bazel", query=bazel_query,
         try:
             everything_set, errs = query(all_q, cwd, bazel)
             errors += [f"{ws}: {e}" for e in errs]
-            labels = (query(reach_q, cwd, bazel)[0] & everything_set) if reach_q != all_q else everything_set
+            reached = None if reach_q == all_q else query(reach_q, cwd, bazel)[0]  # None: all
+            labels = everything_set if reached is None else reached & everything_set
             if ws == reach.RATTLE:
                 proved, _ = query("tests(//compiler:proved)", cwd, bazel)
                 crates, errs = query(reach.UNTESTED_CRATES, cwd, bazel)
                 errors += [f"{ws}: {e}" for e in errs]
                 tests += [(ws, l) for l in labels if l not in proved and l not in crates]
                 mine = sorted({l for l in labels if l in proved} | set(reach.built_not_tested(plan, ws)))
-                untested += sorted((labels & crates) - set(mine))
-                proofs += [(ws, l) for l in mine + sorted((labels & crates) - set(mine))]
+                loopback, errs = query(reach.LOOPBACK_TESTS, cwd, bazel)
+                errors += [f"{ws}: {e}" for e in errs]
+                run = loopback if reached is None else loopback & reached
+                # With the proofs: their shards get the libraries from one job. The test proves its
+                # program, so that one is not named.
+                rest = sorted((labels & crates) - set(mine) - programs_of(run)) + sorted(run)
+                untested += rest
+                proofs += [(ws, l) for l in mine + rest]
                 if mine:
                     verdicts, _ = query('kind("_verdict_test rule", set(' + " ".join(mine) + "))", cwd, bazel)
                     candidates = set(verdicts) | set(reach.built_not_tested(plan, ws))
